@@ -4,7 +4,7 @@
 
 | User | What they do | Where |
 |------|--------------|-------|
-| **Subscriber (End User)** | Dials `*388*XX#` (or `*113*149*...#`) on Airtel Zambia, MTN Zambia, or Zamtel; navigates USSD menus; confirms payments; receives payment references | Mobile phone (USSD session) |
+| **Subscriber (End User)** | Dials `*113*149#` (or `*113*149*...#`) on Airtel Zambia, MTN Zambia, or Zamtel; navigates USSD menus; confirms payments; receives payment references | Mobile phone (USSD session) |
 | **Merchant** | Receives payments initiated via USSD; identified by merchant code (e.g., `4521`) | Backend system (TessaPay API) |
 | **System Operator** | Monitors USSD sessions; views logs; manages merchant codes and fee configuration | Admin dashboard (out of scope for MVP) |
 
@@ -14,7 +14,7 @@
 
 The complete subscriber journey from dial to payment confirmation:
 
-1. **Subscriber dials** `*388*XX#` (or `*113*149*merchant*amount#`)
+1. **Subscriber dials** `*113*149#` (or `*113*149*merchant*amount#`)
 2. **Ontech Gateway** receives USSD request from MNO (Airtel/MTN/Zamtel)
 3. **Gateway POSTs** JSON to our HTTPS callback URL (`/api/ussd/callback`)
 4. **Our app** parses `session_id`, `msisdn`, `user_input`, `is_new_request`
@@ -89,9 +89,9 @@ The complete subscriber journey from dial to payment confirmation:
 ### 6.2 Session State Machine
 | Aspect | Detail |
 |--------|--------|
-| **Storage** | In-memory (Vercel KV / Redis) + Supabase `ussd_sessions` table for persistence |
+| **Storage** | Supabase `ussd_sessions` table only — no Vercel KV/Redis for the MVP |
 | **State keys** | `step`, `merchant_code`, `amount`, `account_number`, `entry_path` (`direct` | `menu`) |
-| **TTL** | 5 minutes (MNO session timeout) |
+| **TTL** | Lazy expiry: a session whose `updated_at` is older than `USSD_SESSION_TTL_SECONDS` is expired on read; there is no separate cleanup job |
 | **Done when** | Subscriber can navigate menu → confirm → get reference; session expires after 5 min inactivity |
 
 ### 6.3 Direct-Dial Parser (`*113*149*merchant*amount#`)
@@ -218,8 +218,8 @@ CREATE TABLE ussd_events (
 | 9.2 | Session hijacking | **Bind** session to `msisdn` + `session_id`; reject requests where `msisdn` doesn't match stored session |
 | 9.3 | Input injection | **Validate** all `user_input` with Zod schemas before processing; never interpolate into SQL |
 | 9.4 | Payment API secret leak | **Store** TessaPay API credentials in Supabase Vault / Vercel env; never log payloads |
-| 9.5 | Replay attacks | **Enforce** `is_new_request: true` only on first request; track `session_id` + `user_input` hash in `ussd_events` to detect replays |
-| 9.6 | DoS via session exhaustion | **Limit** concurrent sessions per `msisdn` to 3; enforce 5-min TTL cleanup job |
+| 9.5 | Replay attacks | **Enforce** `is_new_request: true` only on first request; store raw `user_input` in `ussd_events` and compare an app-computed hash against the session's latest event to detect replays (no new hash column) |
+| 9.6 | DoS via session exhaustion | **Limit** concurrent sessions per `msisdn` to 3; sessions expire lazily on read after `USSD_SESSION_TTL_SECONDS` (no cleanup job) |
 | 9.7 | Fee manipulation | **Hardcode** fee (K10) in server code; never accept fee from client input |
 | 9.8 | Amount overflow | **Cap** amount at 999999 (K999,999); reject larger with "Amount too large" |
 | 9.9 | Merchant enumeration | **Rate-limit** merchant code attempts: max 5 failed tries per session |

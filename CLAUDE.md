@@ -9,7 +9,7 @@
 ```typescript
 // src/lib/constants.ts — SINGLE SOURCE OF TRUTH
 export const APP_NAME = "TessaPay USSD";
-export const USSD_CODE = "*388*XX#";           // Primary entry code
+export const USSD_CODE = "*113*149#";          // Primary entry code
 export const TESSAPAY_USSD_PREFIX = "113*149"; // Gateway routing prefix
 export const CURRENCY = "ZMW";
 export const COUNTRY_CODE = "260";             // Zambia
