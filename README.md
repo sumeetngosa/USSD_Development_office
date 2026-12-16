@@ -88,3 +88,22 @@ curl https://<preview-host>/api/health
 ```
 
 Preview environment variables are managed in the Vercel project, not in this repo.
+
+### Testing the callback without the Ontech allowlist
+
+Until Ontech supplies its gateway ranges, `ONTECH_GATEWAY_IPS` stays empty and
+every callback is rejected (403), previews included. For preview testing only,
+set `USSD_ALLOW_UNVERIFIED_GATEWAY=true` in the Vercel **Preview** scope — never
+Production. The default is `false`.
+
+The bypass activates only when all of these hold:
+
+- `ONTECH_GATEWAY_IPS` is unset or empty (a configured allowlist is never bypassed),
+- `USSD_ALLOW_UNVERIFIED_GATEWAY` is exactly `true` (the default is off), and
+- the runtime is not production. Production is `VERCEL_ENV === 'production'`,
+  or `NODE_ENV === 'production'` when `VERCEL_ENV` is unset or empty. Vercel
+  Preview sets `VERCEL_ENV=preview` while `NODE_ENV=production`, so it can
+  activate; Vercel Production and self-hosted production always reject.
+
+When it activates, the gateway check logs one warning marking the request as
+unverified. `npm run dev` can also use it locally if the flag is explicitly set.
