@@ -29,6 +29,13 @@ describe('parseDirectDial', () => {
     expect(parseDirectDial('114*149*4521*250')).toEqual({ kind: 'invalid', reason: 'malformed' });
   });
 
+  it.each(['999*888', '113*150', '113*149##'])(
+    'rejects a short or trailing-marker dial that is not the exact menu code (%s)',
+    (dial) => {
+      expect(parseDirectDial(dial)).toEqual({ kind: 'invalid', reason: 'malformed' });
+    },
+  );
+
   it('rejects a missing payload segment', () => {
     expect(parseDirectDial('113*149*4521')).toEqual({ kind: 'invalid', reason: 'malformed' });
   });

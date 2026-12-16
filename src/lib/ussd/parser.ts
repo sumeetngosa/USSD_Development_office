@@ -29,12 +29,12 @@ export function parseDirectDial(userInput: string): DirectDialResult {
   // Gateways may append the closing `#`; one trailing marker is optional.
   const dial = userInput.endsWith('#') ? userInput.slice(0, -1) : userInput;
 
-  // Menu dials (no payload) are not this parser's business.
-  if (dial.split('*').length <= 2) {
+  // Only the exact menu dial is not this parser's business; any other dial
+  // that is not the gateway prefix plus a payload is malformed.
+  if (dial === TESSAPAY_USSD_PREFIX) {
     return { kind: 'menu' };
   }
 
-  // Everything else must be the gateway prefix plus a merchant/amount payload.
   const prefix = `${TESSAPAY_USSD_PREFIX}*`;
   if (!dial.startsWith(prefix)) {
     return { kind: 'invalid', reason: 'malformed' };
