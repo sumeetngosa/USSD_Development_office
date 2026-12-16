@@ -85,6 +85,22 @@ The source IP of every request must be inside a CIDR listed in
 processed. Malformed JSON gets `400 {"error":"invalid_json"}` and a payload that
 fails the Zod schema gets `400 {"error":"invalid_request"}`.
 
+### Direct dial
+
+`*113*149*merchant*amount#` skips the menus and lands on the §6.5 confirmation.
+The merchant code must exist and be active in `merchants`.
+
+```bash
+curl -X POST https://<preview-host>/api/ussd/callback \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"d1","msisdn":"260971234567","user_input":"113*149*4521*250","is_new_request":true}'
+# {"response_string":"TESSAYPAY USSD\n\nPay ABC Wholesale K250?\nMerchant: 4521\nFee: K10\nTotal: K260\n\n1. Confirm\n2. Change amount\n0. Cancel","continue_session":true}
+```
+
+A malformed dial or an unknown/inactive merchant returns the invalid-option
+welcome. An amount above `MAX_AMOUNT_KWACHA` returns the "Amount too large"
+screen and keeps the merchant in the session for the Phase 3 amount step.
+
 ## Preview deployments
 
 Vercel deploys every pull request through its GitHub integration. The deployment

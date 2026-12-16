@@ -1,14 +1,19 @@
 import { NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { getAdminClient } from '@/lib/db/client';
 import { getClientIp, isGatewayIp } from '@/lib/security/gateway-verify';
 import {
+  amountTooLargeMenu,
   cancelledMenu,
+  confirmationMenu,
   invalidOptionMenu,
   serviceErrorMenu,
   tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
+import { loadActiveMerchant } from '@/lib/ussd/merchants';
+import { parseDirectDial } from '@/lib/ussd/parser';
 import {
   countActiveSessions,
   createSession,
@@ -69,6 +74,116 @@ function deriveEntryPath(userInput: string): UssdSession['entry_path'] {
   return userInput.split('*').length > 2 ? 'direct' : 'menu';
 }
 
+interface StartedSession {
+  session: UssdSession;
+  response: UssdResponse;
+  step: UssdStep;
+}
+
+/**
+ * Creates (or, on a new dial, re-creates) the session from the dial. A valid
+ * direct dial lands on the §6.5 confirmation with the merchant stored; an
+ * over-cap amount keeps the merchant and parks the session on the Phase 3
+ * amount step; malformed dials and unknown/inactive merchants get the
+ * invalid-option welcome.
+ *
+ * `saveWelcomeSession` preserves the Phase 1 difference between a fresh
+ * session (created, then saved) and a reset one (createSession already wrote
+ * the row with explicit nulls).
+ */
+async function startFromDial(
+  client: SupabaseClient,
+  request: UssdRequest,
+  saveWelcomeSession: boolean,
+): Promise<StartedSession> {
+  const dial = parseDirectDial(request.user_input);
+
+  if (dial.kind === 'menu') {
+    const created = await createSession(client, {
+      session_id: request.session_id,
+      msisdn: request.msisdn,
+      entry_path: 'menu',
+    });
+    const response: UssdResponse = {
+      response_string: welcomeMenu(),
+      continue_session: true,
+    };
+    const session = saveWelcomeSession ? await saveSession(client, created) : created;
+    return { session, response, step: 'welcome' };
+  }
+
+  if (dial.kind === 'invalid') {
+    if (dial.reason === 'amount_too_large') {
+      // §9.8: keep the merchant so Phase 3 can re-prompt for the amount.
+      const created = await createSession(client, {
+        session_id: request.session_id,
+        msisdn: request.msisdn,
+        entry_path: 'menu',
+      });
+      const session = await saveSession(client, {
+        ...created,
+        step: 'amount',
+        merchant_code: dial.merchantCode,
+      });
+      const response: UssdResponse = {
+        response_string: amountTooLargeMenu(),
+        continue_session: true,
+      };
+      return { session, response, step: 'amount' };
+    }
+
+    const created = await createSession(client, {
+      session_id: request.session_id,
+      msisdn: request.msisdn,
+      entry_path: deriveEntryPath(request.user_input),
+    });
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    };
+    const session = saveWelcomeSession ? await saveSession(client, created) : created;
+    return { session, response, step: 'welcome' };
+  }
+
+  // §6.3: the merchant must exist and be active. The parser validated the
+  // shape only; this is the only DB lookup on the dial path.
+  const merchant = await loadActiveMerchant(client, dial.merchantCode);
+  if (merchant === null) {
+    const created = await createSession(client, {
+      session_id: request.session_id,
+      msisdn: request.msisdn,
+      entry_path: 'direct',
+    });
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    };
+    const session = saveWelcomeSession ? await saveSession(client, created) : created;
+    return { session, response, step: 'welcome' };
+  }
+
+  const created = await createSession(client, {
+    session_id: request.session_id,
+    msisdn: request.msisdn,
+    entry_path: 'direct',
+  });
+  const session = await saveSession(client, {
+    ...created,
+    step: 'confirm',
+    merchant_code: dial.merchantCode,
+    amount: dial.amount,
+  });
+  const response: UssdResponse = {
+    response_string: confirmationMenu({
+      merchantName: merchant.name,
+      merchantCode: dial.merchantCode,
+      amount: Number(dial.amount),
+    }),
+    continue_session: true,
+  };
+  return { session, response, step: 'confirm' };
+}
+
 async function processRequest(request: UssdRequest): Promise<NextResponse> {
   const client = getAdminClient();
 
@@ -102,53 +217,28 @@ async function processRequest(request: UssdRequest): Promise<NextResponse> {
       logProcessed('Rejected request: too many active sessions.', request, null);
       return ussdJson({ response_string: tooManySessionsMenu(), continue_session: false });
     }
-
-    const created = await createSession(client, {
-      session_id: request.session_id,
-      msisdn: request.msisdn,
-      entry_path: deriveEntryPath(request.user_input),
-    });
-    const response: UssdResponse = {
-      response_string: welcomeMenu(),
-      continue_session: true,
-    };
-    const saved = await saveSession(client, created);
-    await recordEvent(client, {
-      session_id: saved.session_id,
-      msisdn: saved.msisdn,
-      step: 'welcome',
-      user_input: request.user_input,
-      response_string: response.response_string,
-      continue_session: response.continue_session,
-    });
-    logProcessed('Created session.', request, 'welcome');
-    return ussdJson(response);
   }
 
-  // A new dial on an existing session resets it: the subscriber starts over.
-  // Re-create through createSession rather than upserting the old object so
-  // the T02 session store writes stale flow fields (merchant_code, amount,
-  // account_number, txn_ref) back as explicit nulls.
-  if (request.is_new_request) {
-    const resetSession = await createSession(client, {
-      session_id: request.session_id,
-      msisdn: request.msisdn,
-      entry_path: deriveEntryPath(request.user_input),
-    });
-    const response: UssdResponse = {
-      response_string: welcomeMenu(),
-      continue_session: true,
-    };
+  // A fresh session and a new dial on an existing session both start over from
+  // the dial. Re-creating through createSession (rather than upserting the old
+  // object) writes stale flow fields (merchant_code, amount, account_number,
+  // txn_ref) back as explicit nulls.
+  if (session === null || request.is_new_request) {
+    const started = await startFromDial(client, request, session === null);
     await recordEvent(client, {
-      session_id: resetSession.session_id,
-      msisdn: resetSession.msisdn,
-      step: 'welcome',
+      session_id: started.session.session_id,
+      msisdn: started.session.msisdn,
+      step: started.step,
       user_input: request.user_input,
-      response_string: response.response_string,
-      continue_session: response.continue_session,
+      response_string: started.response.response_string,
+      continue_session: started.response.continue_session,
     });
-    logProcessed('Reset session on new dial.', request, 'welcome');
-    return ussdJson(response);
+    logProcessed(
+      session === null ? 'Created session.' : 'Reset session on new dial.',
+      request,
+      started.step,
+    );
+    return ussdJson(started.response);
   }
 
   // Phase 1 implements the welcome step only. Merchant, amount, confirm and

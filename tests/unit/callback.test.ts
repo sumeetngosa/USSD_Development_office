@@ -16,15 +16,22 @@ vi.mock('@/lib/ussd/session', () => ({
   recordEvent: vi.fn(),
 }));
 
+vi.mock('@/lib/ussd/merchants', () => ({
+  loadActiveMerchant: vi.fn(),
+}));
+
 import { POST } from '@/app/api/ussd/callback/route';
 import { getAdminClient } from '@/lib/db/client';
 import {
+  amountTooLargeMenu,
   cancelledMenu,
+  confirmationMenu,
   invalidOptionMenu,
   serviceErrorMenu,
   tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
+import { loadActiveMerchant } from '@/lib/ussd/merchants';
 import {
   countActiveSessions,
   createSession,
@@ -119,6 +126,7 @@ beforeEach(() => {
   );
   vi.mocked(saveSession).mockImplementation(async (_client, session) => session);
   vi.mocked(recordEvent).mockResolvedValue(undefined);
+  vi.mocked(loadActiveMerchant).mockResolvedValue(null);
 
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -199,16 +207,6 @@ describe('new sessions', () => {
     );
   });
 
-  it('marks a dial with more than two segments as a direct-dial entry', async () => {
-    const result = await post({ ...validBody, user_input: '113*149*4521*250' });
-
-    expect(result.status).toBe(200);
-    expect(createSession).toHaveBeenCalledWith(
-      mockClient,
-      expect.objectContaining({ entry_path: 'direct' }),
-    );
-  });
-
   it('replaces an expired session with a fresh welcome session', async () => {
     vi.mocked(loadSession).mockResolvedValue(sessionWith());
     vi.mocked(isExpired).mockReturnValue(true);
@@ -235,6 +233,180 @@ describe('new sessions', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(saveSession).not.toHaveBeenCalled();
     expect(recordEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct dial (§6.3, §6.5)', () => {
+  const directInput = '113*149*4521*250';
+
+  it('returns the confirmation screen and saves a confirm-step session', async () => {
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+    const result = await post({ ...validBody, user_input: directInput, is_new_request: true });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: confirmationMenu({
+        merchantName: 'ABC Wholesale',
+        merchantCode: '4521',
+        amount: 250,
+      }),
+      continue_session: true,
+    });
+    expectUssdResponse(result.body);
+
+    const menu = String(result.body.response_string);
+    expect(menu).toContain('ABC Wholesale');
+    expect(menu).toContain('K250');
+    expect(menu).toContain('Fee: K10');
+    expect(menu).toContain('Total: K260');
+    expect(menu).toContain('1. Confirm');
+    expect(menu).toContain('2. Change amount');
+    expect(menu).toContain('0. Cancel');
+
+    expect(loadActiveMerchant).toHaveBeenCalledWith(mockClient, '4521');
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'direct',
+    });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({
+        step: 'confirm',
+        merchant_code: '4521',
+        amount: '250',
+        entry_path: 'direct',
+      }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({
+        step: 'confirm',
+        user_input: directInput,
+        response_string: result.body.response_string,
+        continue_session: true,
+      }),
+    );
+  });
+
+  it('resets an existing session to the new direct dial without stale fields', async () => {
+    vi.mocked(loadSession).mockResolvedValue(
+      sessionWith({
+        step: 'confirm',
+        merchant_code: '9999',
+        amount: '111',
+        account_number: '1234567890',
+        txn_ref: 'TPOLD',
+      }),
+    );
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+    const result = await post({ ...validBody, user_input: directInput, is_new_request: true });
+
+    expect(result.status).toBe(200);
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'direct',
+    });
+
+    const saved = vi.mocked(saveSession).mock.calls[0]?.[1] as UssdSession;
+    expect(saved).toMatchObject({
+      step: 'confirm',
+      merchant_code: '4521',
+      amount: '250',
+    });
+    expect(saved.account_number).toBeUndefined();
+    expect(saved.txn_ref).toBeUndefined();
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'confirm', user_input: directInput }),
+    );
+  });
+
+  it('re-shows the invalid-option welcome for an unknown or inactive merchant', async () => {
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    const result = await post({ ...validBody, user_input: directInput, is_new_request: true });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    });
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'direct',
+    });
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'welcome', user_input: directInput }),
+    );
+  });
+
+  it('keeps the merchant and parks the amount step when the amount is over the cap', async () => {
+    const result = await post({
+      ...validBody,
+      user_input: '113*149*4521*1000000',
+      is_new_request: true,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: amountTooLargeMenu(),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'menu',
+    });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', merchant_code: '4521' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', continue_session: true }),
+    );
+  });
+
+  it('re-shows the invalid-option welcome for a malformed direct dial', async () => {
+    const result = await post({
+      ...validBody,
+      user_input: '113*149*45*250',
+      is_new_request: true,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'direct',
+    });
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'welcome', user_input: '113*149*45*250' }),
+    );
+  });
+
+  it('leaves the plain menu dial on the welcome screen', async () => {
+    const result = await post({ ...validBody, user_input: '113*149', is_new_request: true });
+
+    expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ entry_path: 'menu' }),
+    );
   });
 });
 
