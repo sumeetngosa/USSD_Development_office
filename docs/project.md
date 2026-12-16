@@ -322,7 +322,7 @@ tessapay-ussd/
 | Webhook retry / dead letter queue | Gateway handles retries; 10s timeout is hard |
 | Merchant onboarding flow | Manual DB insert for MVP |
 | Analytics / metrics dashboard | Out of scope for MVP |
-| Automated session cleanup job | Vercel KV TTL + Supabase `pg_cron` later |
+| Automated session cleanup job | Sessions expire lazily on read; a scheduled cleanup job is out of scope for the MVP |
 
 ---
 

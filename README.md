@@ -79,8 +79,6 @@ https://ussddevelopmentoffice-<deployment-hash>-dream-team-6cdb.vercel.app
 
 For example, T01's preview was
 `https://ussddevelopmentoffice-git-p0e-t01-nextjs-82e68d-dream-team-6cdb.vercel.app`.
-`docs/project.md` §4 still names `https://ussd-tessapay-<pr-number>.vercel.app` as
-the intended custom-domain pattern for the project domain.
 
 Health check on any deployment:
 
