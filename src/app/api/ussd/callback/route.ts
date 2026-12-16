@@ -126,16 +126,22 @@ async function processRequest(request: UssdRequest): Promise<NextResponse> {
   }
 
   // A new dial on an existing session resets it: the subscriber starts over.
+  // Re-create through createSession rather than upserting the old object so
+  // the T02 session store writes stale flow fields (merchant_code, amount,
+  // account_number, txn_ref) back as explicit nulls.
   if (request.is_new_request) {
-    const resetSession: UssdSession = { ...session, step: 'welcome' };
+    const resetSession = await createSession(client, {
+      session_id: request.session_id,
+      msisdn: request.msisdn,
+      entry_path: deriveEntryPath(request.user_input),
+    });
     const response: UssdResponse = {
       response_string: welcomeMenu(),
       continue_session: true,
     };
-    const saved = await saveSession(client, resetSession);
     await recordEvent(client, {
-      session_id: saved.session_id,
-      msisdn: saved.msisdn,
+      session_id: resetSession.session_id,
+      msisdn: resetSession.msisdn,
       step: 'welcome',
       user_input: request.user_input,
       response_string: response.response_string,

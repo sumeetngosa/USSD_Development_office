@@ -310,17 +310,29 @@ describe('welcome step', () => {
     );
   });
 
-  it('resets an existing session when is_new_request is true', async () => {
-    vi.mocked(loadSession).mockResolvedValue(sessionWith({ step: 'amount' }));
+  it('re-creates an existing session on a new dial so stale flow fields are cleared', async () => {
+    vi.mocked(loadSession).mockResolvedValue(
+      sessionWith({
+        step: 'amount',
+        merchant_code: '4521',
+        amount: '250',
+        account_number: '1234567890',
+        txn_ref: 'TP123456',
+      }),
+    );
 
     const result = await post({ ...validBody, user_input: '113*149', is_new_request: true });
 
     expect(result.status).toBe(200);
     expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
-    expect(saveSession).toHaveBeenCalledWith(
-      mockClient,
-      expect.objectContaining({ step: 'welcome' }),
-    );
+    // createSession writes merchant_code/amount/account_number/txn_ref as nulls;
+    // the old saveSession path would have carried them into the new dial.
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'menu',
+    });
+    expect(saveSession).not.toHaveBeenCalled();
     expect(recordEvent).toHaveBeenCalledWith(
       mockClient,
       expect.objectContaining({ step: 'welcome', user_input: '113*149' }),
