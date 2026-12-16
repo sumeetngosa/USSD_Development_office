@@ -164,7 +164,7 @@ npm run build
 ## Checking Your Change on a Vercel Preview
 
 1. Push your branch → GitHub creates PR → Vercel auto-deploys preview
-2. Preview URL: `https://ussd-tessapay-<pr-number>.vercel.app`
+2. Preview URL: shown on the PR deployment — Vercel project `ussd_development_office`, e.g. `https://ussddevelopmentoffice-git-<branch-slug>-<hash>-dream-team-6cdb.vercel.app`
 3. Test callback: `curl -X POST <preview>/api/ussd/callback -H "Content-Type: application/json" -d '{"session_id":"test","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'`
 4. Verify JSON response matches `UssdResponse` type
 5. Check Vercel function logs for errors

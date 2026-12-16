@@ -66,14 +66,21 @@ provider credentials. A red check blocks merge.
 ## Preview deployments
 
 Vercel deploys every pull request through its GitHub integration. The deployment
-URL is posted on the pull request and uses Vercel's generated hostname:
+URL is posted on the pull request. The project is `ussd_development_office`, so
+Vercel generates hostnames in these shapes:
 
 ```text
-https://ussddevelopmentoffice-git-<branch-slug>-<team-slug>.vercel.app
+# per branch (stable alias for the branch's latest preview)
+https://ussddevelopmentoffice-git-<branch-slug>-<hash>-dream-team-6cdb.vercel.app
+
+# per deployment
+https://ussddevelopmentoffice-<deployment-hash>-dream-team-6cdb.vercel.app
 ```
 
-`docs/project.md` §4 specifies the intended custom-domain pattern,
-`https://ussd-tessapay-<pr-number>.vercel.app`, as the target for the project domain.
+For example, T01's preview was
+`https://ussddevelopmentoffice-git-p0e-t01-nextjs-82e68d-dream-team-6cdb.vercel.app`.
+`docs/project.md` §4 still names `https://ussd-tessapay-<pr-number>.vercel.app` as
+the intended custom-domain pattern for the project domain.
 
 Health check on any deployment:
 
