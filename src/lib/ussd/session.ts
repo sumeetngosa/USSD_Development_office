@@ -172,11 +172,14 @@ export async function countActiveSessions(
 ): Promise<number> {
   const cutoff = new Date(now.getTime() - TTL_MS).toISOString();
 
+  // §9.6 caps *concurrent* sessions: a completed session is no longer open, so
+  // it must not consume one of the subscriber's three slots.
   const { count, error } = await client
     .from(SESSION_TABLE)
     .select('session_id', { count: 'exact', head: true })
     .eq('msisdn', msisdn)
-    .gte('updated_at', cutoff);
+    .gte('updated_at', cutoff)
+    .neq('step', 'complete');
 
   if (error) {
     throw new Error('Failed to count active USSD sessions.');
