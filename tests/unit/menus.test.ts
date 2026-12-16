@@ -3,12 +3,13 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { APP_NAME, CURRENCY, DEFAULT_FEE_KWACHA, USSD_CODE } from '@/lib/constants';
+import { APP_NAME, DEFAULT_FEE_KWACHA, USSD_CODE } from '@/lib/constants';
 import {
   amountPrompt,
   amountTooLargeMenu,
   confirmationMenu,
   invalidOptionMenu,
+  KWACHA_SYMBOL,
   merchantPrompt,
   paymentFailedMenu,
   paymentSuccessMenu,
@@ -40,15 +41,17 @@ describe('merchant and amount prompts', () => {
     expect(merchantPrompt()).toBe(`${HEADER}\n\nEnter merchant code:`);
   });
 
-  it('asks for the amount in the configured currency', () => {
+  it('asks for the amount with §6.4 wording', () => {
     const prompt = amountPrompt();
 
-    expect(prompt).toContain(`Enter amount (${CURRENCY}):`);
+    expect(prompt).toBe(`${HEADER}\n\nEnter amount:`);
+    expect(prompt).not.toContain('ZMW');
+    expect(prompt).not.toContain(KWACHA_SYMBOL);
   });
 });
 
 describe('confirmation menu', () => {
-  it('renders merchant, amount, fee and total from the constants', () => {
+  it('renders the §13 confirmation copy with the kwacha symbol', () => {
     const menu = confirmationMenu({
       merchantName: 'ABC Wholesale',
       merchantCode: '4521',
@@ -58,10 +61,10 @@ describe('confirmation menu', () => {
     const expected = [
       HEADER,
       '',
-      `Pay ABC Wholesale ${CURRENCY} 250?`,
+      'Pay ABC Wholesale K250?',
       'Merchant: 4521',
-      `Fee: ${CURRENCY} ${DEFAULT_FEE_KWACHA}`,
-      `Total: ${CURRENCY} ${250 + DEFAULT_FEE_KWACHA}`,
+      'Fee: K10',
+      'Total: K260',
       '',
       '1. Confirm',
       '2. Change amount',
@@ -69,6 +72,21 @@ describe('confirmation menu', () => {
     ].join('\n');
 
     expect(menu).toBe(expected);
+    expect(menu).not.toContain('ZMW');
+  });
+
+  it('uses the display symbol, not the ISO code, for every money line', () => {
+    expect(KWACHA_SYMBOL).toBe('K');
+
+    const menu = confirmationMenu({
+      merchantName: 'ABC Wholesale',
+      merchantCode: '4521',
+      amount: 250,
+    });
+
+    expect(menu).toContain('K250');
+    expect(menu).toContain('K10');
+    expect(menu).toContain('K260');
   });
 
   it('computes the total as amount plus the fixed fee', () => {
@@ -113,17 +131,22 @@ describe('payment screens', () => {
 });
 
 describe('menu copy is not hardcoded', () => {
-  it('imports the app name, dial code, currency and fee from constants', () => {
+  it('imports the app name, dial code and fee from constants', () => {
     expect(MENUS_SOURCE).toContain('APP_NAME');
     expect(MENUS_SOURCE).toContain('USSD_CODE');
-    expect(MENUS_SOURCE).toContain('CURRENCY');
     expect(MENUS_SOURCE).toContain('DEFAULT_FEE_KWACHA');
   });
 
-  it('contains no literal app name, dial code, currency or fee', () => {
+  it('defines the display symbol once', () => {
+    const definitions = MENUS_SOURCE.match(/const KWACHA_SYMBOL\s*=/g) ?? [];
+
+    expect(definitions).toHaveLength(1);
+  });
+
+  it('contains no literal app name, dial code, ISO currency or fee', () => {
     expect(MENUS_SOURCE).not.toContain('TessaPay USSD');
     expect(MENUS_SOURCE).not.toContain(USSD_CODE);
-    expect(MENUS_SOURCE).not.toContain(CURRENCY);
+    expect(MENUS_SOURCE).not.toContain('ZMW');
     expect(MENUS_SOURCE).not.toMatch(/['"`]10['"`]/);
   });
 });

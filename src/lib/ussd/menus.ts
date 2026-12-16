@@ -1,10 +1,16 @@
-import { APP_NAME, CURRENCY, DEFAULT_FEE_KWACHA, USSD_CODE } from '@/lib/constants';
+import { APP_NAME, DEFAULT_FEE_KWACHA, USSD_CODE } from '@/lib/constants';
 
 /**
  * §13: all menu copy lives here, one function per screen. No page or route
- * writes its own USSD text, and the app name, dial code, currency and fee come
- * from `src/lib/constants.ts` — never from a literal in this file.
+ * writes its own USSD text, and the app name, dial code and fee come from
+ * `src/lib/constants.ts` — never from a literal in this file.
+ *
+ * The ISO currency code (`CURRENCY`) is for the TessaPay payload (§6.6), not
+ * for USSD display text. §13 asks for the kwacha symbol, defined once here.
  */
+
+/** Display symbol for Zambian kwacha in USSD copy (§13). */
+export const KWACHA_SYMBOL = 'K';
 
 const HEADER = APP_NAME.toUpperCase();
 
@@ -14,7 +20,7 @@ function screen(...lines: string[]): string {
 }
 
 function formatKwacha(amount: number): string {
-  return `${CURRENCY} ${amount}`;
+  return `${KWACHA_SYMBOL}${amount}`;
 }
 
 /** Total the subscriber pays: amount plus the fixed fee (§6.5). */
@@ -38,9 +44,9 @@ export function merchantPrompt(): string {
   return screen('Enter merchant code:');
 }
 
-/** §6.4 step 3: ask for the amount in the configured currency. */
+/** §6.4 step 3: ask for the amount. */
 export function amountPrompt(): string {
-  return screen(`Enter amount (${CURRENCY}):`);
+  return screen('Enter amount:');
 }
 
 export interface ConfirmationDetails {
