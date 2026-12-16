@@ -7,6 +7,7 @@ import { APP_NAME, DEFAULT_FEE_KWACHA, USSD_CODE } from '@/lib/constants';
 import {
   amountPrompt,
   amountTooLargeMenu,
+  cancelledMenu,
   confirmationMenu,
   invalidOptionMenu,
   KWACHA_SYMBOL,
@@ -14,7 +15,9 @@ import {
   paymentFailedMenu,
   paymentSuccessMenu,
   paymentTotal,
+  serviceErrorMenu,
   statusReferencePrompt,
+  tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
 
@@ -127,6 +130,22 @@ describe('payment screens', () => {
     expect(menu).toContain('Payment failed. Try again.');
     expect(menu).toContain('1. Retry');
     expect(menu).toContain('0. Cancel');
+  });
+});
+
+describe('terminal screens', () => {
+  it('closes a cancelled session', () => {
+    expect(cancelledMenu()).toBe('Session cancelled.\n\nNo payment was made.');
+  });
+
+  it('closes the fourth concurrent session', () => {
+    expect(tooManySessionsMenu()).toBe(
+      'Too many open sessions.\n\nPlease try again in a few minutes.',
+    );
+  });
+
+  it('closes on an unexpected server error', () => {
+    expect(serviceErrorMenu()).toBe('Service unavailable.\n\nPlease try again.');
   });
 });
 

@@ -63,6 +63,28 @@ npm run format     # Prettier write
 workflow sets non-secret placeholder environment values so the build compiles without
 provider credentials. A red check blocks merge.
 
+## USSD callback
+
+The Ontech gateway drives every USSD session by calling `POST /api/ussd/callback`
+and expects a short JSON reply within 10 seconds (the route caps its own runtime
+at 8 seconds):
+
+```bash
+curl -X POST https://<preview-host>/api/ussd/callback \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"test","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'
+# {"response_string":"TESSAYPAY USSD\n\nDial *113*149# to pay a merchant.\n\n1. Pay merchant\n2. Check status\n0. Exit","continue_session":true}
+```
+
+Request fields are `session_id`, `msisdn` (Zambian format, `260XXXXXXXXX`),
+`user_input` (digits, `*` and `#`) and `is_new_request`. Responses are
+`{ "response_string": string, "continue_session": boolean }`.
+
+The source IP of every request must be inside a CIDR listed in
+`ONTECH_GATEWAY_IPS`; anything else gets `403 {"error":"forbidden"}` and is never
+processed. Malformed JSON gets `400 {"error":"invalid_json"}` and a payload that
+fails the Zod schema gets `400 {"error":"invalid_request"}`.
+
 ## Preview deployments
 
 Vercel deploys every pull request through its GitHub integration. The deployment
