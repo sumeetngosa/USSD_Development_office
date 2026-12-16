@@ -223,6 +223,17 @@ describe('isGatewayIp unverified preview mode', () => {
     expect(String(error.mock.calls[0]?.[0])).toContain('production');
   });
 
+  it('logs the ignored-flag error in production even when an allowlist is configured', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setGatewayIps('203.0.113.0/24');
+    setRuntime('production', 'production');
+    setEnv('USSD_ALLOW_UNVERIFIED_GATEWAY', 'true');
+
+    expect(isGatewayIp('203.0.113.7')).toBe(true);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0]?.[0])).toContain('production');
+  });
+
   it('logs the bypass_disabled reason when the allowlist is unset and the flag is off', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     setRuntime('preview', 'production');
