@@ -146,8 +146,32 @@ describe('createSession', () => {
     expect(session.updated_at).toBe(session.created_at);
 
     const [payload, options] = callsOf(calls, 'upsert')[0];
-    expect(payload).toEqual(session);
+    expect(payload).toEqual({
+      ...session,
+      merchant_code: null,
+      amount: null,
+      account_number: null,
+      txn_ref: null,
+    });
     expect(options).toEqual({ onConflict: 'session_id' });
+  });
+
+  it('writes explicit nulls so an upsert cannot merge stale optional columns', async () => {
+    const { client, calls } = createMockClient();
+
+    await createSession(client, {
+      session_id: 'session-1',
+      msisdn: '260971234567',
+      entry_path: 'direct',
+    });
+
+    const [payload] = callsOf(calls, 'upsert')[0];
+    expect(payload).toMatchObject({
+      merchant_code: null,
+      amount: null,
+      account_number: null,
+      txn_ref: null,
+    });
   });
 });
 

@@ -130,7 +130,18 @@ export async function createSession(
     updated_at: timestamp,
   };
 
-  const { error } = await client.from(SESSION_TABLE).upsert(session, { onConflict: 'session_id' });
+  // A single-row upsert is PostgREST merge-duplicates: omitted columns keep the
+  // old row's values. Write explicit nulls so re-creating a session (expired or
+  // reset by a new dial) cannot carry merchant/amount/account/txn_ref forward.
+  const payload: SessionRow = {
+    ...session,
+    merchant_code: null,
+    amount: null,
+    account_number: null,
+    txn_ref: null,
+  };
+
+  const { error } = await client.from(SESSION_TABLE).upsert(payload, { onConflict: 'session_id' });
 
   if (error) {
     throw new Error('Failed to create USSD session.');
