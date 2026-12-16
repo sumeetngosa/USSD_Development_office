@@ -1,0 +1,90 @@
+# TessaPay USSD
+
+USSD payments platform for Zambian mobile money. Subscribers dial `*113*149#` (menu
+flow) or `*113*149*merchant*amount#` (direct dial); the Ontech gateway forwards each
+step to our `POST /api/ussd/callback` endpoint, and the app drives the session through
+confirmation and a TessaPay payment.
+
+The specification lives in [`docs/project.md`](docs/project.md); the build plan lives in
+[`docs/plan.md`](docs/plan.md). Team rules are in [`CLAUDE.md`](CLAUDE.md).
+
+## Stack
+
+- **Next.js 15** (App Router) — deployed on Vercel
+- **Supabase Postgres** — session and audit persistence
+- **Clerk** — admin route protection (`/admin/*` only; subscribers never log in)
+- **Vitest** — unit tests; **ESLint + Prettier** — lint and formatting
+
+## Local setup
+
+Requires **Node.js 22 or later** (matches CI and the Vercel runtime; Supabase's
+client uses the native WebSocket available from Node 22).
+
+```bash
+# 1. Install dependencies
+npm ci
+
+# 2. Configure environment
+cp .env.example .env.local
+# Fill in the values in .env.local. Never commit it.
+
+# 3. Run the dev server
+npm run dev
+# http://localhost:3000
+```
+
+Check the app is healthy:
+
+```bash
+curl http://localhost:3000/api/health
+# {"status":"ok"}
+```
+
+`.env.example` lists every environment variable the app reads. Variables marked
+secret are server-only; `NEXT_PUBLIC_*` values are exposed to the browser. Secrets
+come from the environment and are never committed.
+
+## Commands
+
+```bash
+npm run dev        # dev server
+npm run lint       # ESLint
+npm run typecheck  # tsc --noEmit
+npm run test       # Vitest unit tests
+npm run test:e2e   # Playwright e2e tests
+npm run build      # production build
+npm run format     # Prettier write
+```
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request to `main` on Node 22:
+`npm ci`, `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`. The
+workflow sets non-secret placeholder environment values so the build compiles without
+provider credentials. A red check blocks merge.
+
+## Preview deployments
+
+Vercel deploys every pull request through its GitHub integration. The deployment
+URL is posted on the pull request. The project is `ussd_development_office`, so
+Vercel generates hostnames in these shapes:
+
+```text
+# per branch (stable alias for the branch's latest preview)
+https://ussddevelopmentoffice-git-<branch-slug>-<hash>-dream-team-6cdb.vercel.app
+
+# per deployment
+https://ussddevelopmentoffice-<deployment-hash>-dream-team-6cdb.vercel.app
+```
+
+For example, T01's preview was
+`https://ussddevelopmentoffice-git-p0e-t01-nextjs-82e68d-dream-team-6cdb.vercel.app`.
+
+Health check on any deployment:
+
+```bash
+curl https://<preview-host>/api/health
+# {"status":"ok"}
+```
+
+Preview environment variables are managed in the Vercel project, not in this repo.

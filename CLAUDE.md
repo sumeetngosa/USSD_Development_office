@@ -9,7 +9,7 @@
 ```typescript
 // src/lib/constants.ts — SINGLE SOURCE OF TRUTH
 export const APP_NAME = "TessaPay USSD";
-export const USSD_CODE = "*388*XX#";           // Primary entry code
+export const USSD_CODE = "*113*149#";          // Primary entry code
 export const TESSAPAY_USSD_PREFIX = "113*149"; // Gateway routing prefix
 export const CURRENCY = "ZMW";
 export const COUNTRY_CODE = "260";             // Zambia
@@ -164,7 +164,7 @@ npm run build
 ## Checking Your Change on a Vercel Preview
 
 1. Push your branch → GitHub creates PR → Vercel auto-deploys preview
-2. Preview URL: `https://ussd-tessapay-<pr-number>.vercel.app`
+2. Preview URL: shown on the PR deployment — Vercel project `ussd_development_office`, e.g. `https://ussddevelopmentoffice-git-<branch-slug>-<hash>-dream-team-6cdb.vercel.app`
 3. Test callback: `curl -X POST <preview>/api/ussd/callback -H "Content-Type: application/json" -d '{"session_id":"test","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'`
 4. Verify JSON response matches `UssdResponse` type
 5. Check Vercel function logs for errors
