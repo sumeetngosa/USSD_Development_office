@@ -1,0 +1,72 @@
+import { MAX_AMOUNT_KWACHA, TESSAPAY_USSD_PREFIX } from '@/lib/constants';
+import { parseAmount, parseMerchantCode, UssdValidationError } from '@/lib/ussd/validation';
+
+/**
+ * Direct-dial parser (§6.3). Pure: it never touches the database, so the caller
+ * owns merchant-existence checks. Structural problems, a bad merchant code and
+ * a zero/non-numeric amount are all `malformed`; only a numeric amount above
+ * the cap gets its own reason so the caller can keep the merchant context
+ * (§9.8).
+ */
+
+export interface DirectDial {
+  merchantCode: string;
+  amount: string;
+}
+
+export type DirectDialResult =
+  | { kind: 'menu' }
+  | ({ kind: 'direct' } & DirectDial)
+  | { kind: 'invalid'; reason: 'malformed' }
+  | { kind: 'invalid'; reason: 'amount_too_large'; merchantCode: string };
+
+/** Numeric and over the §9.8 cap; used only to classify an amount failure. */
+function isAmountAboveCap(value: string): boolean {
+  return /^\d+$/.test(value) && Number(value) > MAX_AMOUNT_KWACHA;
+}
+
+export function parseDirectDial(userInput: string): DirectDialResult {
+  // Gateways may append the closing `#`; one trailing marker is optional.
+  const dial = userInput.endsWith('#') ? userInput.slice(0, -1) : userInput;
+
+  // Only the exact menu dial is not this parser's business; any other dial
+  // that is not the gateway prefix plus a payload is malformed.
+  if (dial === TESSAPAY_USSD_PREFIX) {
+    return { kind: 'menu' };
+  }
+
+  const prefix = `${TESSAPAY_USSD_PREFIX}*`;
+  if (!dial.startsWith(prefix)) {
+    return { kind: 'invalid', reason: 'malformed' };
+  }
+
+  const payload = dial.slice(prefix.length).split('*');
+  if (payload.length !== 2) {
+    return { kind: 'invalid', reason: 'malformed' };
+  }
+
+  const [merchantCode, amount] = payload;
+
+  // Merchant first: a bad code is malformed even when the amount is also bad.
+  try {
+    parseMerchantCode(merchantCode);
+  } catch (error) {
+    if (error instanceof UssdValidationError) {
+      return { kind: 'invalid', reason: 'malformed' };
+    }
+    throw error;
+  }
+
+  try {
+    const validAmount = parseAmount(amount);
+    return { kind: 'direct', merchantCode, amount: validAmount };
+  } catch (error) {
+    if (!(error instanceof UssdValidationError)) {
+      throw error;
+    }
+    if (isAmountAboveCap(amount)) {
+      return { kind: 'invalid', reason: 'amount_too_large', merchantCode };
+    }
+    return { kind: 'invalid', reason: 'malformed' };
+  }
+}
