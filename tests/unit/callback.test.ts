@@ -18,7 +18,13 @@ vi.mock('@/lib/ussd/session', () => ({
 
 import { POST } from '@/app/api/ussd/callback/route';
 import { getAdminClient } from '@/lib/db/client';
-import { invalidOptionMenu, welcomeMenu } from '@/lib/ussd/menus';
+import {
+  cancelledMenu,
+  invalidOptionMenu,
+  serviceErrorMenu,
+  tooManySessionsMenu,
+  welcomeMenu,
+} from '@/lib/ussd/menus';
 import {
   countActiveSessions,
   createSession,
@@ -221,8 +227,10 @@ describe('new sessions', () => {
     const result = await post(validBody);
 
     expect(result.status).toBe(200);
-    expect(result.body.continue_session).toBe(false);
-    expect(String(result.body.response_string)).toContain('Too many active sessions');
+    expect(result.body).toEqual({
+      response_string: tooManySessionsMenu(),
+      continue_session: false,
+    });
     expectUssdResponse(result.body);
     expect(createSession).not.toHaveBeenCalled();
     expect(saveSession).not.toHaveBeenCalled();
@@ -258,7 +266,7 @@ describe('welcome step', () => {
     const result = await post({ ...validBody, user_input: '0', is_new_request: false });
 
     expect(result.status).toBe(200);
-    expect(result.body.continue_session).toBe(false);
+    expect(result.body).toEqual({ response_string: cancelledMenu(), continue_session: false });
     expectUssdResponse(result.body);
     expect(saveSession).toHaveBeenCalledWith(
       mockClient,
@@ -327,8 +335,7 @@ describe('failure handling (§9.12) and logging (§9.10)', () => {
     const result = await post(validBody);
 
     expect(result.status).toBe(200);
-    expect(result.body.continue_session).toBe(true);
-    expect(String(result.body.response_string)).toContain('Service unavailable');
+    expect(result.body).toEqual({ response_string: serviceErrorMenu(), continue_session: true });
     expectUssdResponse(result.body);
   });
 

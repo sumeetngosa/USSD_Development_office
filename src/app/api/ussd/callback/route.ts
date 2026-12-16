@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server';
 
 import { getAdminClient } from '@/lib/db/client';
 import { getClientIp, isGatewayIp } from '@/lib/security/gateway-verify';
-import { invalidOptionMenu, welcomeMenu } from '@/lib/ussd/menus';
+import {
+  cancelledMenu,
+  invalidOptionMenu,
+  serviceErrorMenu,
+  tooManySessionsMenu,
+  welcomeMenu,
+} from '@/lib/ussd/menus';
 import {
   countActiveSessions,
   createSession,
@@ -33,22 +39,6 @@ export const maxDuration = 8;
 
 /** §9.6: at most three concurrent sessions per MSISDN. */
 const MAX_ACTIVE_SESSIONS = 3;
-
-/**
- * Screens that menus.ts does not yet own. Kept as functions here so no call
- * site writes copy inline; move them to menus.ts once that module grows them.
- */
-function cancelled(): string {
-  return 'Session ended.';
-}
-
-function tooManySessions(): string {
-  return 'Too many active sessions. Please try again later.';
-}
-
-function serviceError(): string {
-  return 'Service unavailable. Please try again.';
-}
 
 function ussdJson(response: UssdResponse): NextResponse {
   return NextResponse.json(response, { status: 200 });
@@ -110,7 +100,7 @@ async function processRequest(request: UssdRequest): Promise<NextResponse> {
     const activeSessions = await countActiveSessions(client, request.msisdn);
     if (activeSessions >= MAX_ACTIVE_SESSIONS) {
       logProcessed('Rejected request: too many active sessions.', request, null);
-      return ussdJson({ response_string: tooManySessions(), continue_session: false });
+      return ussdJson({ response_string: tooManySessionsMenu(), continue_session: false });
     }
 
     const created = await createSession(client, {
@@ -178,7 +168,7 @@ async function processRequest(request: UssdRequest): Promise<NextResponse> {
   if (request.user_input === '0') {
     const completedSession: UssdSession = { ...session, step: 'complete' };
     const response: UssdResponse = {
-      response_string: cancelled(),
+      response_string: cancelledMenu(),
       continue_session: false,
     };
     const saved = await saveSession(client, completedSession);
@@ -241,6 +231,6 @@ export async function POST(request: Request): Promise<NextResponse> {
   } catch {
     // §9.12: answer gracefully instead of letting the gateway time out.
     logFailure('Request failed with an unexpected error.', parsed.data, null);
-    return ussdJson({ response_string: serviceError(), continue_session: true });
+    return ussdJson({ response_string: serviceErrorMenu(), continue_session: true });
   }
 }

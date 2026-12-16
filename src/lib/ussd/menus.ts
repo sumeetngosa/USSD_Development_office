@@ -96,3 +96,18 @@ export function paymentSuccessMenu(txnRef: string): string {
 export function paymentFailedMenu(): string {
   return screen('Payment failed. Try again.', '', '1. Retry', '0. Cancel');
 }
+
+/** §6.4: subscriber exits before paying. Terminal screen, no header. */
+export function cancelledMenu(): string {
+  return 'Session cancelled.\n\nNo payment was made.';
+}
+
+/** §9.6: cap on concurrent sessions per MSISDN reached. Terminal screen. */
+export function tooManySessionsMenu(): string {
+  return 'Too many open sessions.\n\nPlease try again in a few minutes.';
+}
+
+/** §9.12: unexpected server error. Terminal screen. */
+export function serviceErrorMenu(): string {
+  return 'Service unavailable.\n\nPlease try again.';
+}
