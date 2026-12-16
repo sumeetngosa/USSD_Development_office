@@ -1,0 +1,20 @@
+/**
+ * Application constants — the single source of truth.
+ *
+ * No page, component, or route hardcodes these values; import them from here.
+ */
+
+export const APP_NAME = 'TessaPay USSD';
+
+// Subscriber entry code shown in the USSD menu.
+export const USSD_CODE = '*113*149#';
+
+// Gateway routing prefix used by Ontech.
+export const TESSAPAY_USSD_PREFIX = '113*149';
+
+export const CURRENCY = 'ZMW';
+export const COUNTRY_CODE = '260'; // Zambia
+
+export const DEFAULT_FEE_KWACHA = 10;
+export const MAX_AMOUNT_KWACHA = 999999;
+export const SESSION_TTL_SECONDS = 300;
