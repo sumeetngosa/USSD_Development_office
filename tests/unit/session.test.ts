@@ -29,7 +29,7 @@ function createMockClient(options: MockOptions = {}) {
   const calls: Call[] = [];
   const builder: Record<string, unknown> = {};
 
-  for (const method of ['select', 'eq', 'gte', 'order', 'limit', 'upsert', 'insert']) {
+  for (const method of ['select', 'eq', 'gte', 'neq', 'order', 'limit', 'upsert', 'insert']) {
     builder[method] = (...args: unknown[]) => {
       calls.push({ method, args });
       return builder;
@@ -198,7 +198,7 @@ describe('saveSession', () => {
 });
 
 describe('countActiveSessions', () => {
-  it('counts rows updated within the TTL for the msisdn', async () => {
+  it('counts rows updated within the TTL for the msisdn, excluding completed sessions', async () => {
     const { client, calls } = createMockClient({ count: 2 });
     const now = new Date('2026-01-01T00:05:00.000Z');
 
@@ -208,6 +208,21 @@ describe('countActiveSessions', () => {
     expect(callsOf(calls, 'select')).toEqual([['session_id', { count: 'exact', head: true }]]);
     expect(callsOf(calls, 'eq')).toEqual([['msisdn', '260971234567']]);
     expect(callsOf(calls, 'gte')).toEqual([['updated_at', '2026-01-01T00:00:00.000Z']]);
+    expect(callsOf(calls, 'neq')).toEqual([['step', 'complete']]);
+  });
+
+  it('excludes completed sessions from the count (neq step complete)', async () => {
+    const { client, calls } = createMockClient({ count: 1 });
+    const now = new Date('2026-01-01T00:05:00.000Z');
+
+    await countActiveSessions(client, '260971234567', now);
+
+    // The mock is not a real database: assert the query itself carries the
+    // filter, in addition to the TTL and msisdn bounds.
+    expect(callsOf(calls, 'from')).toEqual([['ussd_sessions']]);
+    expect(callsOf(calls, 'eq')).toEqual([['msisdn', '260971234567']]);
+    expect(callsOf(calls, 'gte')).toEqual([['updated_at', '2026-01-01T00:00:00.000Z']]);
+    expect(callsOf(calls, 'neq')).toEqual([['step', 'complete']]);
   });
 
   it('returns 0 when the count is unavailable', async () => {
