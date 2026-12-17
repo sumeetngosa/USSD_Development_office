@@ -24,7 +24,7 @@ The complete subscriber journey from dial to payment confirmation:
 8. **Subscriber sees menu**, enters selection (1, 2, 0, or data)
 9. **Gateway POSTs** again with same `session_id`, new `user_input`, `is_new_request: false`
 10. **Repeat steps 5–9** until `continue_session: false`
-11. **On confirm (1)**: App calls TessaPay payment API (`POST https://ussdapi.tessapay.com/pay-test`)
+11. **On confirm (1)**: App calls TessaPay payment API (`POST https://api.tessapay.com/payussd`)
 12. **App returns** final confirmation with payment reference
 13. **Subscriber closes** USSD prompt, waits for mobile money prompt on phone
 
@@ -121,10 +121,10 @@ The complete subscriber journey from dial to payment confirmation:
 ### 6.6 Payment Initiation
 | Aspect | Detail |
 |--------|--------|
-| **API Call** | `POST https://ussdapi.tessapay.com/pay-test` |
+| **API Call** | `POST https://api.tessapay.com/payussd` |
 | **Payload** | `{ amount, phonenumber, currency: "ZMW", metadata: { AppId: "USSD_API", txn: "<unique>" } }` |
 | **Response** | Extract `Ref` (e.g., `TP123456`) from TessaPay response |
-| **Error handling** | Show "Payment failed. Try again." + retry option |
+| **Error handling** | Show "Payment failed. Try again." and end the session (`continue_session: false`); the subscriber redials. No in-session retry, because a repeated `1` is caught by the §9.5 replay rule |
 | **Done when** | Confirm → calls API → shows reference → `continue_session: false` |
 
 ### 6.7 Check Payment Status (Menu Option 2)
@@ -301,7 +301,7 @@ tessapay-ussd/
 | `SUPABASE_URL` | `lib/db/client.ts` | Secret | Supabase project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | `lib/db/client.ts` | Secret | Service role key (bypasses RLS) |
 | `ONTECH_GATEWAY_IPS` | `lib/security/gateway-verify.ts` | Secret | Comma-separated CIDR ranges for gateway IPs |
-| `TESSAPAY_API_URL` | `lib/ussd/payment.ts` | Public | `https://ussdapi.tessapay.com` |
+| `TESSAPAY_API_URL` | `lib/ussd/payment.ts` | Public | `https://api.tessapay.com` (base; the client appends `/payussd`) |
 | `TESSAPAY_API_KEY` | `lib/ussd/payment.ts` | Secret | API key for payment endpoint |
 | `USSD_FEE_KWACHA` | `lib/ussd/menus.ts` | Public | `"10"` (fixed fee) |
 | `USSD_MAX_AMOUNT` | `lib/ussd/validation.ts` | Public | `"999999"` |
