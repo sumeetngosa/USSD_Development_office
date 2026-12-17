@@ -447,12 +447,12 @@ async function handleAmount(
 /**
  * §6.4 step 4 / §6.5 / §6.6: confirm, change the amount or cancel.
  *
- * A confirmation (`1`, like any input other than `2`/`0`) initiates the
- * TessaPay payment for the total the subscriber saw: the stored amount is the
- * merchant amount, so the fixed fee is added here. Success stores the
- * reference and ends the session; failure ends it too (the PO chose
- * end-session-on-failure; the subscriber redials, because a repeated `1` would
- * be caught by §9.5 replay detection and never reach TessaPay).
+ * Only `1` initiates the TessaPay payment for the total the subscriber saw:
+ * the stored amount is the merchant amount, so the fixed fee is added here.
+ * Success stores the reference and ends the session; failure ends it too (the
+ * PO chose end-session-on-failure; the subscriber redials, because a repeated
+ * `1` would be caught by §9.5 replay detection and never reach TessaPay).
+ * Any other input is an invalid choice (§6.8) and re-shows the confirmation.
  */
 async function handleConfirm(
   client: SupabaseClient,
@@ -507,6 +507,21 @@ async function handleConfirm(
       response,
       'Confirmation context is missing.',
     );
+  }
+
+  // §6.8: only `1` confirms. A stray `3`/`*` must never charge the subscriber.
+  if (request.user_input !== '1') {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(
+        confirmationMenu({
+          merchantName: merchant.name,
+          merchantCode,
+          amount: Number(session.amount),
+        }),
+      ),
+      continue_session: true,
+    };
+    return finishRequest(client, request, session, response, 'Invalid option at confirm.');
   }
 
   // §6.6: `amount` is the merchant amount; the §6.5 screen showed the total,

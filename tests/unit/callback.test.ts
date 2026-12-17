@@ -874,6 +874,34 @@ describe('confirm step (§6.4, §6.5, §6.6)', () => {
     expect(checkPaymentStatus).not.toHaveBeenCalled();
   });
 
+  it.each(['5', '*'])(
+    're-shows the confirmation for input %s without charging the subscriber',
+    async (input) => {
+      vi.mocked(loadSession).mockResolvedValue(confirmSession);
+      vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+      const result = await post({ ...validBody, user_input: input, is_new_request: false });
+
+      expect(result.status).toBe(200);
+      expect(result.body).toEqual({
+        response_string: invalidOptionMenu(
+          confirmationMenu({ merchantName: 'ABC Wholesale', merchantCode: '4521', amount: 250 }),
+        ),
+        continue_session: true,
+      });
+      expect(initiatePayment).not.toHaveBeenCalled();
+      expect(saveSession).toHaveBeenCalledWith(
+        mockClient,
+        expect.objectContaining({ step: 'confirm' }),
+      );
+      expect(recordEvent).toHaveBeenCalledTimes(1);
+      expect(recordEvent).toHaveBeenCalledWith(
+        mockClient,
+        expect.objectContaining({ step: 'confirm', user_input: input, continue_session: true }),
+      );
+    },
+  );
+
   it('falls back to the invalid-option welcome when the merchant is gone', async () => {
     vi.mocked(loadSession).mockResolvedValue(confirmSession);
     vi.mocked(loadActiveMerchant).mockResolvedValue(null);
