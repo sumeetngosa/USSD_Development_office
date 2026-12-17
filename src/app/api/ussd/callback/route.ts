@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { MAX_AMOUNT_KWACHA, MAX_MERCHANT_ATTEMPTS } from '@/lib/constants';
+import { DEFAULT_FEE_KWACHA, MAX_AMOUNT_KWACHA, MAX_MERCHANT_ATTEMPTS } from '@/lib/constants';
 import { getAdminClient } from '@/lib/db/client';
 import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
 import { getClientIp, isGatewayIp } from '@/lib/security/gateway-verify';
@@ -12,6 +12,8 @@ import {
   confirmationMenu,
   invalidOptionMenu,
   merchantPrompt,
+  paymentFailedMenu,
+  paymentSuccessMenu,
   serviceErrorMenu,
   statusReferencePrompt,
   statusUnavailableMenu,
@@ -21,6 +23,7 @@ import {
 } from '@/lib/ussd/menus';
 import { loadActiveMerchant } from '@/lib/ussd/merchants';
 import { parseDirectDial } from '@/lib/ussd/parser';
+import { initiatePayment } from '@/lib/ussd/payment';
 import {
   countActiveSessions,
   createSession,
@@ -442,9 +445,14 @@ async function handleAmount(
 }
 
 /**
- * §6.4 step 4 / §6.5: confirm, change the amount or cancel. A confirmation
- * (`1`) is deliberately inert here — Phase 4 owns the TessaPay call, so it
- * re-shows the confirmation with the invalid-option notice until then.
+ * §6.4 step 4 / §6.5 / §6.6: confirm, change the amount or cancel.
+ *
+ * Only `1` initiates the TessaPay payment for the total the subscriber saw:
+ * the stored amount is the merchant amount, so the fixed fee is added here.
+ * Success stores the reference and ends the session; failure ends it too (the
+ * PO chose end-session-on-failure; the subscriber redials, because a repeated
+ * `1` would be caught by §9.5 replay detection and never reach TessaPay).
+ * Any other input is an invalid choice (§6.8) and re-shows the confirmation.
  */
 async function handleConfirm(
   client: SupabaseClient,
@@ -501,17 +509,53 @@ async function handleConfirm(
     );
   }
 
+  // §6.8: only `1` confirms. A stray `3`/`*` must never charge the subscriber.
+  if (request.user_input !== '1') {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(
+        confirmationMenu({
+          merchantName: merchant.name,
+          merchantCode,
+          amount: Number(session.amount),
+        }),
+      ),
+      continue_session: true,
+    };
+    return finishRequest(client, request, session, response, 'Invalid option at confirm.');
+  }
+
+  // §6.6: `amount` is the merchant amount; the §6.5 screen showed the total,
+  // so the fixed fee is part of what is charged.
+  const payment = await initiatePayment({
+    amount: Number(session.amount) + DEFAULT_FEE_KWACHA,
+    phonenumber: session.msisdn,
+  });
+
+  if (payment.kind === 'ok') {
+    const response: UssdResponse = {
+      response_string: paymentSuccessMenu(payment.reference),
+      continue_session: false,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'complete', txn_ref: payment.reference },
+      response,
+      'Payment initiated.',
+    );
+  }
+
   const response: UssdResponse = {
-    response_string: invalidOptionMenu(
-      confirmationMenu({
-        merchantName: merchant.name,
-        merchantCode,
-        amount: Number(session.amount),
-      }),
-    ),
-    continue_session: true,
+    response_string: paymentFailedMenu(),
+    continue_session: false,
   };
-  return finishRequest(client, request, session, response, 'Payment is not enabled yet.');
+  return finishRequest(
+    client,
+    request,
+    { ...session, step: 'complete' },
+    response,
+    'Payment failed.',
+  );
 }
 
 /**
