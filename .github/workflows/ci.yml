@@ -12,13 +12,9 @@ env:
   SUPABASE_SERVICE_ROLE_KEY: ci-placeholder-service-role-key
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk
   CLERK_SECRET_KEY: sk_test_ci_placeholder_secret_key
-  NEXT_PUBLIC_APP_NAME: TessaPay USSD
   ONTECH_GATEWAY_IPS: 127.0.0.1/32
   TESSAPAY_API_URL: https://api.tessapay.com
   TESSAPAY_API_KEY: ci-placeholder-tessapay-key
-  USSD_FEE_KWACHA: '10'
-  USSD_MAX_AMOUNT: '999999'
-  USSD_SESSION_TTL_SECONDS: '300'
 
 jobs:
   quality:
