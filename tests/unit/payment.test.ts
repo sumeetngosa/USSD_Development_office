@@ -11,7 +11,7 @@ vi.mock('@/lib/ussd/txn-ref', () => ({
 import { initiatePayment } from '@/lib/ussd/payment';
 import { createTxnRef } from '@/lib/ussd/txn-ref';
 
-const API_URL = 'https://ussdapi.tessapay.com';
+const API_URL = 'https://api.tessapay.com';
 const API_KEY = 'test-secret-key';
 const MSISDN = '260971234567';
 
@@ -73,7 +73,7 @@ describe('initiatePayment', () => {
     expect(createTxnRef).toHaveBeenCalledTimes(1);
 
     const [url, init] = firstCall();
-    expect(url).toBe(`${API_URL}/pay-test`);
+    expect(url).toBe(`${API_URL}/payussd`);
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({
       'Content-Type': 'application/json',
@@ -104,7 +104,19 @@ describe('initiatePayment', () => {
 
     await initiatePayment({ amount: 260, phonenumber: MSISDN });
 
-    expect(firstCall()[0]).toBe(`${API_URL}/pay-test`);
+    expect(firstCall()[0]).toBe(`${API_URL}/payussd`);
+  });
+
+  it('does not double the path when the env already holds the full endpoint', async () => {
+    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+
+    process.env.TESSAPAY_API_URL = `${API_URL}/payussd`;
+    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${API_URL}/payussd`);
+
+    process.env.TESSAPAY_API_URL = `${API_URL}/payussd/`;
+    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${API_URL}/payussd`);
   });
 
   it('returns failed without a request when the URL is missing', async () => {

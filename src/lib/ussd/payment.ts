@@ -22,7 +22,7 @@ export interface PaymentInput {
   phonenumber: string;
 }
 
-const PAYMENT_PATH = '/pay-test';
+const PAYMENT_PATH = '/payussd';
 // §9.12: the callback function has 8s; leave room for the rest of the request.
 const PAYMENT_TIMEOUT_MS = 5000;
 const APP_ID = 'USSD_API';
@@ -37,8 +37,14 @@ interface PaymentPayload {
   };
 }
 
+/**
+ * Accept either the base URL or the full endpoint in `TESSAPAY_API_URL`:
+ * trailing slashes are stripped, and `/payussd` is appended only when the
+ * value does not already end with it.
+ */
 function paymentUrl(baseUrl: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}${PAYMENT_PATH}`;
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  return trimmed.endsWith(PAYMENT_PATH) ? trimmed : `${trimmed}${PAYMENT_PATH}`;
 }
 
 /** §6.6: `Ref` (e.g. `TP123456`) is the only field this client needs. */
