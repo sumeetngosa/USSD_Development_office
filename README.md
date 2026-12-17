@@ -221,11 +221,16 @@ Run the suite with the preview Supabase variables already in the environment.
 The preview project is already provisioned: it has the schema (`merchants`,
 `ussd_sessions`, `ussd_events`) and the seed (`4521 ABC Wholesale` active,
 `9999` inactive), so no local Supabase stack and no `supabase/config.toml` are
-required. For any other database, apply the migrations and seed first.
+required. **The verified 8/8 run used this preview database, not a local
+Supabase stack.** For any other database, apply the migrations and seed first.
 
 ```bash
 npm run test:e2e
 ```
+
+This is a manual gate, not part of CI: `.github/workflows/ci.yml` runs lint,
+typecheck, unit tests and build only (it has no database credentials), so run
+`npm run test:e2e` against the preview environment before a release.
 
 Against a server you started yourself, give it the same allowlist and let
 Playwright reuse it:
