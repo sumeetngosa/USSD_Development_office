@@ -241,8 +241,11 @@ ONTECH_GATEWAY_IPS=203.0.113.9 npm run dev
 npm run test:e2e
 ```
 
-Against an already-deployed host, set `E2E_BASE_URL` (the config then skips
-`webServer`); that host must allowlist `203.0.113.9` or use its preview bypass:
+Against a deployed Vercel preview, set `E2E_BASE_URL` (the config then skips
+`webServer`). Vercel sets/overwrites `x-forwarded-for`, so the test address
+cannot be allowlisted there; use the preview-scope bypass instead
+(`USSD_ALLOW_UNVERIFIED_GATEWAY=true`, Preview only — see above). A host you
+control yourself can allowlist `203.0.113.9` instead.
 
 ```bash
 E2E_BASE_URL=https://<preview-host> npm run test:e2e
