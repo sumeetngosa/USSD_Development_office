@@ -197,3 +197,60 @@ The bypass activates only when all of these hold:
 
 When it activates, the gateway check logs one warning marking the request as
 unverified. `npm run dev` can also use it locally if the flag is explicitly set.
+
+## End-to-end tests (Playwright)
+
+The e2e suite drives the real callback over HTTP for both entry paths and the
+error cases. Payment confirmation (`1` at the confirmation screen) is never
+driven, so the suite cannot create a TessaPay transaction; the status path uses
+the Phase 3 stub.
+
+§9.1 still applies locally, so the app must allowlist the test client and
+Playwright must present that address. `playwright.config.ts` handles both: when
+`E2E_BASE_URL` is unset it starts `npm run dev` with
+`ONTECH_GATEWAY_IPS=203.0.113.9` (a documentation-range address, not a secret)
+and sends `x-forwarded-for: 203.0.113.9` on every request.
+
+First run, install the browser:
+
+```bash
+npx playwright install chromium
+```
+
+Run the suite with the preview Supabase variables already in the environment.
+The preview project is already provisioned: it has the schema (`merchants`,
+`ussd_sessions`, `ussd_events`) and the seed (`4521 ABC Wholesale` active,
+`9999` inactive), so no local Supabase stack and no `supabase/config.toml` are
+required. **The verified 8/8 run used this preview database, not a local
+Supabase stack.** For any other database, apply the migrations and seed first.
+
+```bash
+npm run test:e2e
+```
+
+This is a manual gate, not part of CI: `.github/workflows/ci.yml` runs lint,
+typecheck, unit tests and build only (it has no database credentials), so run
+`npm run test:e2e` against the preview environment before a release.
+
+Against a server you started yourself, give it the same allowlist and let
+Playwright reuse it:
+
+```bash
+ONTECH_GATEWAY_IPS=203.0.113.9 npm run dev
+# in another shell, same Supabase env:
+npm run test:e2e
+```
+
+Against a deployed Vercel preview, set `E2E_BASE_URL` (the config then skips
+`webServer`). Vercel sets/overwrites `x-forwarded-for`, so the test address
+cannot be allowlisted there; use the preview-scope bypass instead
+(`USSD_ALLOW_UNVERIFIED_GATEWAY=true`, Preview only — see above). A host you
+control yourself can allowlist `203.0.113.9` instead.
+
+```bash
+E2E_BASE_URL=https://<preview-host> npm run test:e2e
+```
+
+Each test uses a unique `session_id` and `msisdn`, so runs do not collide with
+each other or with earlier runs. The suite expects merchant `4521`
+(`ABC Wholesale`, active) and `9999` (inactive) from the seed migration.
