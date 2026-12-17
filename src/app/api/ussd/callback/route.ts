@@ -211,6 +211,12 @@ function isAmountAboveCap(value: string): boolean {
  * Persist the resulting session and write exactly one `ussd_events` row for
  * the request. The event step is the step the subscriber is now on, so a
  * failed merchant try records `merchant` and counts toward §9.9.
+ *
+ * `eventStep` overrides that default for the one exception in the flow: the
+ * amount→merchant bounce (§6.4, inactive stored merchant). The session moves
+ * to `merchant` so the next input is a code, but no code was entered for this
+ * request, so the event must keep `amount` and must not consume one of the
+ * five §9.9 tries.
  */
 async function finishRequest(
   client: SupabaseClient,
@@ -218,12 +224,13 @@ async function finishRequest(
   session: UssdSession,
   response: UssdResponse,
   message: string,
+  eventStep?: UssdStep,
 ): Promise<NextResponse> {
   const saved = await saveSession(client, session);
   await recordEvent(client, {
     session_id: saved.session_id,
     msisdn: saved.msisdn,
-    step: saved.step,
+    step: eventStep ?? saved.step,
     user_input: request.user_input,
     response_string: response.response_string,
     continue_session: response.continue_session,
@@ -394,6 +401,9 @@ async function handleAmount(
         { ...session, step: 'merchant' },
         response,
         'Stored merchant is missing or inactive.',
+        // §9.9 exception: this request entered an amount, not a code, so its
+        // event stays on `amount` and the bounce does not count as a try.
+        'amount',
       );
     }
 
@@ -478,7 +488,15 @@ async function handleConfirm(
       response_string: invalidOptionMenu(welcomeMenu()),
       continue_session: true,
     };
-    return finishRequest(client, request, session, response, 'Confirmation context is missing.');
+    // The screen is the welcome menu, so move the session there too: otherwise
+    // the visible options would not match the next handler.
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'welcome' },
+      response,
+      'Confirmation context is missing.',
+    );
   }
 
   const response: UssdResponse = {
