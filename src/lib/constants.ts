@@ -18,3 +18,6 @@ export const COUNTRY_CODE = '260'; // Zambia
 export const DEFAULT_FEE_KWACHA = 10;
 export const MAX_AMOUNT_KWACHA = 999999;
 export const SESSION_TTL_SECONDS = 300;
+
+// §9.9: failed merchant-code tries allowed per session before it is rejected.
+export const MAX_MERCHANT_ATTEMPTS = 5;
