@@ -479,9 +479,11 @@ describe('welcome step', () => {
       mockClient,
       expect.objectContaining({ step: 'merchant' }),
     );
+    // The prompt is recorded at the step the input was received at, so it is
+    // not counted as a failed merchant-code entry (§9.9).
     expect(recordEvent).toHaveBeenCalledWith(
       mockClient,
-      expect.objectContaining({ step: 'merchant', user_input: '1', continue_session: true }),
+      expect.objectContaining({ step: 'welcome', user_input: '1', continue_session: true }),
     );
   });
 
@@ -946,111 +948,113 @@ describe('menu flow end-to-end (§6.4)', () => {
   });
 });
 
-describe('merchant-attempt integration (§9.9)', () => {
-  it('counts real code entries, ends at five, and does not count the amount bounce', async () => {
-    const { countFailedMerchantAttempts: realCountFailedMerchantAttempts } = await vi.importActual<
-      typeof import('@/lib/security/rate-limit')
-    >('@/lib/security/rate-limit');
+interface RealCounterHarness {
+  events: UssdEvent[];
+  getStore: () => UssdSession | null;
+  setStore: (session: UssdSession | null) => void;
+}
 
-    const events: UssdEvent[] = [];
-    let store: UssdSession | null = sessionWith();
-    let eventClock = 0;
+/**
+ * Wires the real `countFailedMerchantAttempts` to an in-memory `ussd_events`
+ * table that the route's recordEvent mock fills. Everything else stays mocked
+ * so the real route code path is exercised end-to-end.
+ */
+async function useRealMerchantCounter(): Promise<RealCounterHarness> {
+  const { countFailedMerchantAttempts: realCountFailedMerchantAttempts } = await vi.importActual<
+    typeof import('@/lib/security/rate-limit')
+  >('@/lib/security/rate-limit');
 
-    // Minimal PostgREST-shaped client for the real counter. It only needs the
-    // `ussd_events` count query the helper builds.
-    const eventClient = {
-      from: (table: string) => {
-        if (table !== 'ussd_events') {
-          throw new Error(`Unexpected table: ${table}`);
-        }
+  const events: UssdEvent[] = [];
+  let store: UssdSession | null = null;
+  let eventClock = 0;
 
-        const filters: Array<(row: UssdEvent) => boolean> = [];
-        const query = {
-          select: () => query,
-          eq: (column: string, value: unknown) => {
-            filters.push((row) => (row as unknown as Record<string, unknown>)[column] === value);
-            return query;
-          },
-          gte: (column: string, value: string) => {
-            filters.push(
-              (row) => String((row as unknown as Record<string, unknown>)[column]) >= value,
-            );
-            return query;
-          },
-          then: (
-            onFulfilled: (value: { count: number; error: null }) => unknown,
-            onRejected?: (reason: unknown) => unknown,
-          ) =>
-            Promise.resolve({
-              count: events.filter((row) => filters.every((filter) => filter(row))).length,
-              error: null as null,
-            }).then(onFulfilled, onRejected),
-        };
-        return query;
-      },
-    } as unknown as SupabaseClient;
+  // Minimal PostgREST-shaped client for the real counter. It only needs the
+  // `ussd_events` count query the helper builds.
+  const eventClient = {
+    from: (table: string) => {
+      if (table !== 'ussd_events') {
+        throw new Error(`Unexpected table: ${table}`);
+      }
 
-    vi.mocked(getAdminClient).mockReturnValue(eventClient);
-    // This test exercises the real helper, not the module mock.
-    vi.mocked(countFailedMerchantAttempts).mockImplementation(realCountFailedMerchantAttempts);
-    vi.mocked(loadSession).mockImplementation(async () => store);
-    vi.mocked(saveSession).mockImplementation(async (_client, session) => {
+      const filters: Array<(row: UssdEvent) => boolean> = [];
+      const query = {
+        select: () => query,
+        eq: (column: string, value: unknown) => {
+          filters.push((row) => (row as unknown as Record<string, unknown>)[column] === value);
+          return query;
+        },
+        gte: (column: string, value: string) => {
+          filters.push(
+            (row) => String((row as unknown as Record<string, unknown>)[column]) >= value,
+          );
+          return query;
+        },
+        then: (
+          onFulfilled: (value: { count: number; error: null }) => unknown,
+          onRejected?: (reason: unknown) => unknown,
+        ) =>
+          Promise.resolve({
+            count: events.filter((row) => filters.every((filter) => filter(row))).length,
+            error: null as null,
+          }).then(onFulfilled, onRejected),
+      };
+      return query;
+    },
+  } as unknown as SupabaseClient;
+
+  vi.mocked(getAdminClient).mockReturnValue(eventClient);
+  // These tests exercise the real helper, not the module mock.
+  vi.mocked(countFailedMerchantAttempts).mockImplementation(realCountFailedMerchantAttempts);
+  vi.mocked(loadSession).mockImplementation(async () => store);
+  vi.mocked(saveSession).mockImplementation(async (_client, session) => {
+    store = session;
+    return session;
+  });
+  vi.mocked(recordEvent).mockImplementation(async (_client, event) => {
+    eventClock += 1;
+    events.push({
+      id: events.length + 1,
+      ...event,
+      created_at: new Date(
+        Date.parse('2026-01-01T00:00:00.000Z') + eventClock * 1000,
+      ).toISOString(),
+    });
+  });
+
+  return {
+    events,
+    getStore: () => store,
+    setStore: (session) => {
       store = session;
-      return session;
-    });
-    vi.mocked(recordEvent).mockImplementation(async (_client, event) => {
-      eventClock += 1;
-      events.push({
-        id: events.length + 1,
-        ...event,
-        created_at: new Date(
-          Date.parse('2026-01-01T00:00:00.000Z') + eventClock * 1000,
-        ).toISOString(),
-      });
-    });
+    },
+  };
+}
+
+function merchantEventCount(events: UssdEvent[]): number {
+  return events.filter((event) => event.step === 'merchant').length;
+}
+
+describe('merchant-attempt integration (§9.9)', () => {
+  it('does not let the amount bounce consume a try after four failures', async () => {
+    const harness = await useRealMerchantCounter();
+    harness.setStore(sessionWith());
     vi.mocked(loadActiveMerchant).mockResolvedValue(null);
 
-    // ---- Five live failures end the session ----
     const prompt = await post({ ...validBody, user_input: '1', is_new_request: false });
     expect(prompt.body).toEqual({ response_string: merchantPrompt(), continue_session: true });
-
-    for (const code of ['1111', '2222', '3333', '4444', '5555']) {
-      const failed = await post({ ...validBody, user_input: code, is_new_request: false });
-      expect(failed.body).toEqual({
-        response_string: invalidOptionMenu(merchantPrompt()),
-        continue_session: true,
-      });
-    }
-    expect(events.filter((event) => event.step === 'merchant')).toHaveLength(6);
-
-    const sixth = await post({ ...validBody, user_input: '6666', is_new_request: false });
-    expect(sixth.body).toEqual({
-      response_string: tooManyAttemptsMenu(),
-      continue_session: false,
-    });
-    expect(store).toMatchObject({ step: 'complete' });
-
-    // ---- A bounce must not consume one of the five tries ----
-    events.length = 0;
-    eventClock = 0;
-    store = sessionWith();
-
-    const reopened = await post({ ...validBody, user_input: '1', is_new_request: false });
-    expect(reopened.body).toEqual({
-      response_string: merchantPrompt(),
-      continue_session: true,
-    });
+    // The welcome→merchant prompt is recorded at `welcome`, so it is not a try.
+    expect(merchantEventCount(harness.events)).toBe(0);
 
     for (const code of ['1111', '2222', '3333', '4444']) {
       await post({ ...validBody, user_input: code, is_new_request: false });
     }
-    expect(events.filter((event) => event.step === 'merchant')).toHaveLength(5);
+    expect(merchantEventCount(harness.events)).toBe(4);
 
     // A valid code is still accepted with four failures on the clock.
     vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
     const accepted = await post({ ...validBody, user_input: '4521', is_new_request: false });
     expect(accepted.body).toEqual({ response_string: amountPrompt(), continue_session: true });
-    expect(store).toMatchObject({ step: 'amount', merchant_code: '4521' });
+    expect(harness.getStore()).toMatchObject({ step: 'amount', merchant_code: '4521' });
 
     // The stored merchant goes inactive: a valid amount bounces to the
     // merchant step but is recorded on `amount`, not as a failed try.
@@ -1060,16 +1064,81 @@ describe('merchant-attempt integration (§9.9)', () => {
       response_string: invalidOptionMenu(merchantPrompt()),
       continue_session: true,
     });
-    expect(store).toMatchObject({ step: 'merchant' });
-    expect(events[events.length - 1]?.step).toBe('amount');
-    expect(events.filter((event) => event.step === 'merchant')).toHaveLength(5);
+    expect(harness.getStore()).toMatchObject({ step: 'merchant' });
+    expect(harness.events[harness.events.length - 1]?.step).toBe('amount');
+    expect(merchantEventCount(harness.events)).toBe(4);
 
-    // With the bounce fixed there are still only four failed tries, so the
-    // next valid merchant code is accepted instead of ending the session.
+    // Still only four failed tries, so the next valid code is accepted.
     vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
     const retried = await post({ ...validBody, user_input: '4521', is_new_request: false });
     expect(retried.body).toEqual({ response_string: amountPrompt(), continue_session: true });
-    expect(store).toMatchObject({ step: 'amount', merchant_code: '4521' });
+    expect(harness.getStore()).toMatchObject({ step: 'amount', merchant_code: '4521' });
+  });
+
+  it('ends on the sixth failed code after an over-cap direct dial bounces to merchant', async () => {
+    const harness = await useRealMerchantCounter();
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    // §6.3: the over-cap dial lands on the amount step with the merchant
+    // stored, and it has no welcome→merchant prompt event.
+    const direct = await post({
+      ...validBody,
+      user_input: '113*149*9999*1000000',
+      is_new_request: true,
+    });
+    expect(direct.body).toEqual({
+      response_string: amountTooLargeMenu(),
+      continue_session: true,
+    });
+    expect(harness.getStore()).toMatchObject({ step: 'amount', merchant_code: '9999' });
+
+    const bounce = await post({ ...validBody, user_input: '250', is_new_request: false });
+    expect(bounce.body).toEqual({
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    });
+    expect(harness.getStore()).toMatchObject({ step: 'merchant' });
+    expect(merchantEventCount(harness.events)).toBe(0);
+
+    for (const code of ['1111', '2222', '3333', '4444', '5555']) {
+      await post({ ...validBody, user_input: code, is_new_request: false });
+    }
+    expect(merchantEventCount(harness.events)).toBe(5);
+
+    const sixth = await post({ ...validBody, user_input: '6666', is_new_request: false });
+    expect(sixth.body).toEqual({
+      response_string: tooManyAttemptsMenu(),
+      continue_session: false,
+    });
+    expect(harness.getStore()).toMatchObject({ step: 'complete' });
+  });
+
+  it('ends on the sixth failed code of a plain menu dial', async () => {
+    const harness = await useRealMerchantCounter();
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    const welcome = await post({ ...validBody, user_input: '113*149', is_new_request: true });
+    expect(welcome.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
+
+    const prompt = await post({ ...validBody, user_input: '1', is_new_request: false });
+    expect(prompt.body).toEqual({ response_string: merchantPrompt(), continue_session: true });
+    expect(merchantEventCount(harness.events)).toBe(0);
+
+    for (const code of ['1111', '2222', '3333', '4444', '5555']) {
+      const failed = await post({ ...validBody, user_input: code, is_new_request: false });
+      expect(failed.body).toEqual({
+        response_string: invalidOptionMenu(merchantPrompt()),
+        continue_session: true,
+      });
+    }
+    expect(merchantEventCount(harness.events)).toBe(5);
+
+    const sixth = await post({ ...validBody, user_input: '6666', is_new_request: false });
+    expect(sixth.body).toEqual({
+      response_string: tooManyAttemptsMenu(),
+      continue_session: false,
+    });
+    expect(harness.getStore()).toMatchObject({ step: 'complete' });
   });
 });
 
