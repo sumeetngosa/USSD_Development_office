@@ -101,6 +101,58 @@ A malformed dial or an unknown/inactive merchant returns the invalid-option
 welcome. An amount above `MAX_AMOUNT_KWACHA` returns the "Amount too large"
 screen and keeps the merchant in the session for the Phase 3 amount step.
 
+### Menu dial
+
+The menu flow keeps one `session_id` across every step and sends
+`is_new_request: false` after the opening dial:
+
+```bash
+HOST=https://<preview-host>
+BODY='{"session_id":"m1","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'
+
+# 1. Opening dial → welcome
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" -d "$BODY"
+
+# 2. 1 (pay merchant) → merchant prompt
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"m1","msisdn":"260971234567","user_input":"1","is_new_request":false}'
+
+# 3. 4521 (active merchant) → amount prompt
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"m1","msisdn":"260971234567","user_input":"4521","is_new_request":false}'
+
+# 4. 250 → §6.5 confirmation
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"m1","msisdn":"260971234567","user_input":"250","is_new_request":false}'
+
+# 5a. 2 (change amount) → amount prompt; 0 (cancel) → cancelled, continue_session false
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"m1","msisdn":"260971234567","user_input":"2","is_new_request":false}'
+```
+
+Confirmation is deliberately inert in Phase 3: `1` re-shows the confirmation
+screen without calling TessaPay. Payment initiation lands in Phase 4.
+
+A malformed merchant code, an unknown/inactive merchant, a zero or
+non-numeric amount and an unknown confirmation choice all return
+`Invalid option. Try again.` followed by the current prompt. Five failed
+merchant codes end the session with "Too many invalid merchant codes." An
+amount above `MAX_AMOUNT_KWACHA` re-prompts with "Amount too large."
+
+Status check (menu option `2`) asks for a transaction reference, then returns
+"Status check is not available yet." and ends the session; the TessaPay status
+API is still stubbed (§6.7 / §12):
+
+```bash
+# 2. 2 (check status) → reference prompt
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"s1","msisdn":"260971234567","user_input":"2","is_new_request":true}'
+
+# 3. 123456 (valid reference) → status stub, continue_session false
+curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" \
+  -d '{"session_id":"s1","msisdn":"260971234567","user_input":"123456","is_new_request":false}'
+```
+
 ## Preview deployments
 
 Vercel deploys every pull request through its GitHub integration. The deployment
