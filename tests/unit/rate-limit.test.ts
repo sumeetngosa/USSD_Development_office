@@ -49,7 +49,7 @@ describe('countFailedMerchantAttempts', () => {
   it('counts merchant-step events for the session since the session was created', async () => {
     const { client, calls } = createMockClient({ count: 3 });
 
-    await countFailedMerchantAttempts(client, SESSION_ID, SINCE);
+    await expect(countFailedMerchantAttempts(client, SESSION_ID, SINCE)).resolves.toBe(3);
 
     expect(callsOf(calls, 'from')).toEqual([['ussd_events']]);
     expect(callsOf(calls, 'select')).toEqual([['id', { count: 'exact', head: true }]]);
@@ -60,25 +60,13 @@ describe('countFailedMerchantAttempts', () => {
     expect(callsOf(calls, 'gte')).toEqual([['created_at', SINCE]]);
   });
 
-  it('subtracts the opening merchant prompt from the count', async () => {
-    const { client } = createMockClient({ count: 6 });
-
-    await expect(countFailedMerchantAttempts(client, SESSION_ID, SINCE)).resolves.toBe(5);
-  });
-
-  it('treats the opening prompt alone as zero failed tries', async () => {
-    const { client } = createMockClient({ count: 1 });
-
-    await expect(countFailedMerchantAttempts(client, SESSION_ID, SINCE)).resolves.toBe(0);
-  });
-
-  it('clamps at zero when there are no merchant events', async () => {
+  it('returns zero when there are no merchant events', async () => {
     const { client } = createMockClient({ count: 0 });
 
     await expect(countFailedMerchantAttempts(client, SESSION_ID, SINCE)).resolves.toBe(0);
   });
 
-  it('clamps at zero when the count is null', async () => {
+  it('returns zero when the count is null', async () => {
     const { client } = createMockClient({ count: null });
 
     await expect(countFailedMerchantAttempts(client, SESSION_ID, SINCE)).resolves.toBe(0);
