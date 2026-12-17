@@ -111,3 +111,13 @@ export function tooManySessionsMenu(): string {
 export function serviceErrorMenu(): string {
   return 'Service unavailable.\n\nPlease try again.';
 }
+
+/** §9.9: five failed merchant codes. Terminal screen, no header. */
+export function tooManyAttemptsMenu(): string {
+  return 'Too many invalid merchant codes.\n\nSession ended.';
+}
+
+/** §6.7 / §12: the status API is not live yet. Terminal screen, no header. */
+export function statusUnavailableMenu(): string {
+  return 'Status check is not available yet.\n\nPlease try again later.';
+}

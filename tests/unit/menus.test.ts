@@ -17,6 +17,8 @@ import {
   paymentTotal,
   serviceErrorMenu,
   statusReferencePrompt,
+  statusUnavailableMenu,
+  tooManyAttemptsMenu,
   tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
@@ -146,6 +148,18 @@ describe('terminal screens', () => {
 
   it('closes on an unexpected server error', () => {
     expect(serviceErrorMenu()).toBe('Service unavailable.\n\nPlease try again.');
+  });
+
+  it('ends the session after too many invalid merchant codes', () => {
+    expect(tooManyAttemptsMenu()).toBe('Too many invalid merchant codes.\n\nSession ended.');
+    expect(tooManyAttemptsMenu().startsWith(HEADER)).toBe(false);
+  });
+
+  it('closes the status path while the status API is unavailable', () => {
+    expect(statusUnavailableMenu()).toBe(
+      'Status check is not available yet.\n\nPlease try again later.',
+    );
+    expect(statusUnavailableMenu().startsWith(HEADER)).toBe(false);
   });
 });
 

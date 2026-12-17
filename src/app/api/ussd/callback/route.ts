@@ -1,14 +1,21 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+import { MAX_AMOUNT_KWACHA, MAX_MERCHANT_ATTEMPTS } from '@/lib/constants';
 import { getAdminClient } from '@/lib/db/client';
+import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
 import { getClientIp, isGatewayIp } from '@/lib/security/gateway-verify';
 import {
+  amountPrompt,
   amountTooLargeMenu,
   cancelledMenu,
   confirmationMenu,
   invalidOptionMenu,
+  merchantPrompt,
   serviceErrorMenu,
+  statusReferencePrompt,
+  statusUnavailableMenu,
+  tooManyAttemptsMenu,
   tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
@@ -24,7 +31,14 @@ import {
   recordEvent,
   saveSession,
 } from '@/lib/ussd/session';
-import { gatewayRequestSchema } from '@/lib/ussd/validation';
+import { checkPaymentStatus } from '@/lib/ussd/status';
+import {
+  gatewayRequestSchema,
+  parseAmount,
+  parseMerchantCode,
+  parseTransactionReference,
+  UssdValidationError,
+} from '@/lib/ussd/validation';
 import { maskMsisdn } from '@/lib/utils/phone';
 import type { UssdRequest, UssdResponse, UssdSession, UssdStep } from '@/types/ussd';
 
@@ -184,6 +198,384 @@ async function startFromDial(
   return { session, response, step: 'confirm' };
 }
 
+/**
+ * §9.8: `parseAmount` rejects an over-cap amount, so the caller uses this to
+ * tell "too large" (keep the amount step and say so) from "not an amount"
+ * (re-show the plain prompt). Same rule as the direct-dial parser.
+ */
+function isAmountAboveCap(value: string): boolean {
+  return /^\d+$/.test(value) && Number(value) > MAX_AMOUNT_KWACHA;
+}
+
+/**
+ * Persist the resulting session and write exactly one `ussd_events` row for
+ * the request. The event step is the step the subscriber is now on, so a
+ * failed merchant try records `merchant` and counts toward §9.9.
+ */
+async function finishRequest(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+  response: UssdResponse,
+  message: string,
+): Promise<NextResponse> {
+  const saved = await saveSession(client, session);
+  await recordEvent(client, {
+    session_id: saved.session_id,
+    msisdn: saved.msisdn,
+    step: saved.step,
+    user_input: request.user_input,
+    response_string: response.response_string,
+    continue_session: response.continue_session,
+  });
+  logProcessed(message, request, saved.step);
+  return ussdJson(response);
+}
+
+/** §6.4 step 1: pay, check status or exit. */
+async function handleWelcome(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  if (request.user_input === '1') {
+    const response: UssdResponse = {
+      response_string: merchantPrompt(),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'merchant' },
+      response,
+      'Opened merchant prompt.',
+    );
+  }
+
+  if (request.user_input === '2') {
+    const response: UssdResponse = {
+      response_string: statusReferencePrompt(),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'status_ref' },
+      response,
+      'Opened status reference prompt.',
+    );
+  }
+
+  if (request.user_input === '0') {
+    const response: UssdResponse = {
+      response_string: cancelledMenu(),
+      continue_session: false,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'complete' },
+      response,
+      'Closed session on exit.',
+    );
+  }
+
+  const response: UssdResponse = {
+    response_string: invalidOptionMenu(welcomeMenu()),
+    continue_session: true,
+  };
+  return finishRequest(client, request, session, response, 'Invalid option at welcome.');
+}
+
+/**
+ * §6.4 step 2 / §9.9: validate the merchant code and enforce the five-failed-
+ * tries limit. A rejected code stays on the merchant step so the subscriber
+ * can retry; the event written below is what the rate limit counts.
+ */
+async function handleMerchant(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  const failedAttempts = await countFailedMerchantAttempts(
+    client,
+    session.session_id,
+    session.created_at,
+  );
+
+  if (failedAttempts >= MAX_MERCHANT_ATTEMPTS) {
+    const response: UssdResponse = {
+      response_string: tooManyAttemptsMenu(),
+      continue_session: false,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'complete' },
+      response,
+      'Closed session after too many merchant attempts.',
+    );
+  }
+
+  let merchantCode: string | null = null;
+  try {
+    merchantCode = parseMerchantCode(request.user_input);
+  } catch (error) {
+    if (!(error instanceof UssdValidationError)) {
+      throw error;
+    }
+  }
+
+  if (merchantCode === null) {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    };
+    return finishRequest(client, request, session, response, 'Rejected malformed merchant code.');
+  }
+
+  // §6.3: the code must exist in `merchants` and be active.
+  const merchant = await loadActiveMerchant(client, merchantCode);
+  if (merchant === null) {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      session,
+      response,
+      'Rejected unknown or inactive merchant.',
+    );
+  }
+
+  const response: UssdResponse = {
+    response_string: amountPrompt(),
+    continue_session: true,
+  };
+  return finishRequest(
+    client,
+    request,
+    { ...session, step: 'amount', merchant_code: merchantCode },
+    response,
+    'Accepted merchant code.',
+  );
+}
+
+/** §6.4 step 3 / §9.8: validate the amount, then show §6.5 confirmation. */
+async function handleAmount(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  let amount: string | null = null;
+  try {
+    amount = parseAmount(request.user_input);
+  } catch (error) {
+    if (!(error instanceof UssdValidationError)) {
+      throw error;
+    }
+  }
+
+  if (amount !== null) {
+    const merchantCode = session.merchant_code;
+    const merchant =
+      merchantCode !== undefined ? await loadActiveMerchant(client, merchantCode) : null;
+
+    if (merchant === null || merchantCode === undefined) {
+      const response: UssdResponse = {
+        response_string: invalidOptionMenu(merchantPrompt()),
+        continue_session: true,
+      };
+      return finishRequest(
+        client,
+        request,
+        { ...session, step: 'merchant' },
+        response,
+        'Stored merchant is missing or inactive.',
+      );
+    }
+
+    const response: UssdResponse = {
+      response_string: confirmationMenu({
+        merchantName: merchant.name,
+        merchantCode,
+        amount: Number(amount),
+      }),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'confirm', amount },
+      response,
+      'Accepted amount.',
+    );
+  }
+
+  if (isAmountAboveCap(request.user_input)) {
+    const response: UssdResponse = {
+      response_string: amountTooLargeMenu(),
+      continue_session: true,
+    };
+    return finishRequest(client, request, session, response, 'Rejected an amount above the cap.');
+  }
+
+  const response: UssdResponse = {
+    response_string: invalidOptionMenu(amountPrompt()),
+    continue_session: true,
+  };
+  return finishRequest(client, request, session, response, 'Rejected invalid amount.');
+}
+
+/**
+ * §6.4 step 4 / §6.5: confirm, change the amount or cancel. A confirmation
+ * (`1`) is deliberately inert here — Phase 4 owns the TessaPay call, so it
+ * re-shows the confirmation with the invalid-option notice until then.
+ */
+async function handleConfirm(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  if (request.user_input === '2') {
+    const response: UssdResponse = {
+      response_string: amountPrompt(),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'amount' },
+      response,
+      'Returned to the amount step.',
+    );
+  }
+
+  if (request.user_input === '0') {
+    const response: UssdResponse = {
+      response_string: cancelledMenu(),
+      continue_session: false,
+    };
+    return finishRequest(
+      client,
+      request,
+      { ...session, step: 'complete' },
+      response,
+      'Closed session on cancel.',
+    );
+  }
+
+  // '1' and anything else: re-read the merchant so the screen shows current
+  // details. If the stored context is gone, fall back to the welcome screen.
+  const merchantCode = session.merchant_code;
+  const merchant =
+    merchantCode !== undefined ? await loadActiveMerchant(client, merchantCode) : null;
+
+  if (merchant === null || merchantCode === undefined || session.amount === undefined) {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    };
+    return finishRequest(client, request, session, response, 'Confirmation context is missing.');
+  }
+
+  const response: UssdResponse = {
+    response_string: invalidOptionMenu(
+      confirmationMenu({
+        merchantName: merchant.name,
+        merchantCode,
+        amount: Number(session.amount),
+      }),
+    ),
+    continue_session: true,
+  };
+  return finishRequest(client, request, session, response, 'Payment is not enabled yet.');
+}
+
+/**
+ * §6.7 / §12: the status API is stubbed for Phase 3. A valid reference reaches
+ * `checkPaymentStatus` (which makes no network call) and ends on the
+ * "not available yet" terminal screen.
+ */
+async function handleStatusReference(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  let reference: string | null = null;
+  try {
+    reference = parseTransactionReference(request.user_input);
+  } catch (error) {
+    if (!(error instanceof UssdValidationError)) {
+      throw error;
+    }
+  }
+
+  if (reference === null) {
+    const response: UssdResponse = {
+      response_string: invalidOptionMenu(statusReferencePrompt()),
+      continue_session: true,
+    };
+    return finishRequest(
+      client,
+      request,
+      session,
+      response,
+      'Rejected invalid transaction reference.',
+    );
+  }
+
+  await checkPaymentStatus(reference);
+
+  const response: UssdResponse = {
+    response_string: statusUnavailableMenu(),
+    continue_session: false,
+  };
+  return finishRequest(
+    client,
+    request,
+    { ...session, step: 'complete' },
+    response,
+    'Status check unavailable.',
+  );
+}
+
+async function continueSession(
+  client: SupabaseClient,
+  request: UssdRequest,
+  session: UssdSession,
+): Promise<NextResponse> {
+  switch (session.step) {
+    case 'welcome':
+      return handleWelcome(client, request, session);
+    case 'merchant':
+      return handleMerchant(client, request, session);
+    case 'amount':
+      return handleAmount(client, request, session);
+    case 'confirm':
+      return handleConfirm(client, request, session);
+    case 'status_ref':
+      return handleStatusReference(client, request, session);
+    default: {
+      // `complete` (or any future terminal step): re-show welcome with the
+      // invalid-option notice, matching the Phase 1 behaviour.
+      const response: UssdResponse = {
+        response_string: invalidOptionMenu(welcomeMenu()),
+        continue_session: true,
+      };
+      return finishRequest(
+        client,
+        request,
+        session,
+        response,
+        'Rejected input for an unimplemented step.',
+      );
+    }
+  }
+}
+
 async function processRequest(request: UssdRequest): Promise<NextResponse> {
   const client = getAdminClient();
 
@@ -241,62 +633,8 @@ async function processRequest(request: UssdRequest): Promise<NextResponse> {
     return ussdJson(started.response);
   }
 
-  // Phase 1 implements the welcome step only. Merchant, amount, confirm and
-  // status screens arrive in Phases 2-3; until then they re-show welcome.
-  if (session.step !== 'welcome') {
-    const response: UssdResponse = {
-      response_string: invalidOptionMenu(welcomeMenu()),
-      continue_session: true,
-    };
-    const saved = await saveSession(client, session);
-    await recordEvent(client, {
-      session_id: saved.session_id,
-      msisdn: saved.msisdn,
-      step: session.step,
-      user_input: request.user_input,
-      response_string: response.response_string,
-      continue_session: response.continue_session,
-    });
-    logProcessed('Rejected input for an unimplemented step.', request, session.step);
-    return ussdJson(response);
-  }
-
-  if (request.user_input === '0') {
-    const completedSession: UssdSession = { ...session, step: 'complete' };
-    const response: UssdResponse = {
-      response_string: cancelledMenu(),
-      continue_session: false,
-    };
-    const saved = await saveSession(client, completedSession);
-    await recordEvent(client, {
-      session_id: saved.session_id,
-      msisdn: saved.msisdn,
-      step: 'complete',
-      user_input: request.user_input,
-      response_string: response.response_string,
-      continue_session: response.continue_session,
-    });
-    logProcessed('Closed session on exit.', request, 'complete');
-    return ussdJson(response);
-  }
-
-  // '1', '2' and any other value are not implemented in Phase 1. §6.8 asks
-  // for the invalid-option screen, which re-shows welcome.
-  const response: UssdResponse = {
-    response_string: invalidOptionMenu(welcomeMenu()),
-    continue_session: true,
-  };
-  const saved = await saveSession(client, session);
-  await recordEvent(client, {
-    session_id: saved.session_id,
-    msisdn: saved.msisdn,
-    step: session.step,
-    user_input: request.user_input,
-    response_string: response.response_string,
-    continue_session: response.continue_session,
-  });
-  logProcessed('Invalid option at welcome.', request, session.step);
-  return ussdJson(response);
+  // The session is live and not a new dial: advance the §6.4 state machine.
+  return continueSession(client, request, session);
 }
 
 export async function POST(request: Request): Promise<NextResponse> {

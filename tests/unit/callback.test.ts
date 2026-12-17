@@ -20,14 +20,28 @@ vi.mock('@/lib/ussd/merchants', () => ({
   loadActiveMerchant: vi.fn(),
 }));
 
+vi.mock('@/lib/security/rate-limit', () => ({
+  countFailedMerchantAttempts: vi.fn(),
+}));
+
+vi.mock('@/lib/ussd/status', () => ({
+  checkPaymentStatus: vi.fn(),
+}));
+
 import { POST } from '@/app/api/ussd/callback/route';
 import { getAdminClient } from '@/lib/db/client';
+import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
 import {
+  amountPrompt,
   amountTooLargeMenu,
   cancelledMenu,
   confirmationMenu,
   invalidOptionMenu,
+  merchantPrompt,
   serviceErrorMenu,
+  statusReferencePrompt,
+  statusUnavailableMenu,
+  tooManyAttemptsMenu,
   tooManySessionsMenu,
   welcomeMenu,
 } from '@/lib/ussd/menus';
@@ -43,6 +57,7 @@ import {
   saveSession,
   type UssdEvent,
 } from '@/lib/ussd/session';
+import { checkPaymentStatus } from '@/lib/ussd/status';
 import type { UssdSession } from '@/types/ussd';
 
 const ALLOWED_IP = '203.0.113.9';
@@ -127,6 +142,8 @@ beforeEach(() => {
   vi.mocked(saveSession).mockImplementation(async (_client, session) => session);
   vi.mocked(recordEvent).mockResolvedValue(undefined);
   vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+  vi.mocked(countFailedMerchantAttempts).mockResolvedValue(0);
+  vi.mocked(checkPaymentStatus).mockResolvedValue({ kind: 'unavailable' });
 
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -450,25 +467,66 @@ describe('welcome step', () => {
     );
   });
 
-  it('re-shows welcome with invalid option for 1 in Phase 1', async () => {
+  it('opens the merchant step for option 1', async () => {
     vi.mocked(loadSession).mockResolvedValue(sessionWith());
 
     const result = await post({ ...validBody, user_input: '1', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ response_string: merchantPrompt(), continue_session: true });
+    expectUssdResponse(result.body);
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant', user_input: '1', continue_session: true }),
+    );
+  });
+
+  it('opens the status reference step for option 2', async () => {
+    vi.mocked(loadSession).mockResolvedValue(sessionWith());
+
+    const result = await post({ ...validBody, user_input: '2', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: statusReferencePrompt(),
+      continue_session: true,
+    });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'status_ref' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'status_ref', user_input: '2' }),
+    );
+  });
+
+  it('re-shows welcome with invalid option for any other choice', async () => {
+    vi.mocked(loadSession).mockResolvedValue(sessionWith());
+
+    const result = await post({ ...validBody, user_input: '5', is_new_request: false });
 
     expect(result.status).toBe(200);
     expect(result.body).toEqual({
       response_string: invalidOptionMenu(welcomeMenu()),
       continue_session: true,
     });
-    expectUssdResponse(result.body);
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'welcome' }),
+    );
     expect(recordEvent).toHaveBeenCalledWith(
       mockClient,
-      expect.objectContaining({ step: 'welcome', user_input: '1', continue_session: true }),
+      expect.objectContaining({ step: 'welcome', user_input: '5', continue_session: true }),
     );
   });
 
-  it('re-shows welcome with invalid option for an unimplemented step', async () => {
-    vi.mocked(loadSession).mockResolvedValue(sessionWith({ step: 'confirm' }));
+  it('re-shows welcome with invalid option for a terminal session step', async () => {
+    vi.mocked(loadSession).mockResolvedValue(sessionWith({ step: 'complete' }));
 
     const result = await post({ ...validBody, user_input: '1', is_new_request: false });
 
@@ -478,7 +536,7 @@ describe('welcome step', () => {
     });
     expect(recordEvent).toHaveBeenCalledWith(
       mockClient,
-      expect.objectContaining({ step: 'confirm', user_input: '1' }),
+      expect.objectContaining({ step: 'complete', user_input: '1' }),
     );
   });
 
@@ -509,6 +567,372 @@ describe('welcome step', () => {
       mockClient,
       expect.objectContaining({ step: 'welcome', user_input: '113*149' }),
     );
+  });
+});
+
+describe('merchant step (§6.4, §9.9)', () => {
+  const merchantSession = sessionWith({ step: 'merchant' });
+
+  it('moves a known, active merchant to the amount step and stores the code', async () => {
+    vi.mocked(loadSession).mockResolvedValue(merchantSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+    const result = await post({ ...validBody, user_input: '4521', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ response_string: amountPrompt(), continue_session: true });
+    expect(loadActiveMerchant).toHaveBeenCalledWith(mockClient, '4521');
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', merchant_code: '4521' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', user_input: '4521', continue_session: true }),
+    );
+  });
+
+  it('re-prompts on a malformed merchant code without a lookup', async () => {
+    vi.mocked(loadSession).mockResolvedValue(merchantSession);
+
+    const result = await post({ ...validBody, user_input: '45', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant', user_input: '45', continue_session: true }),
+    );
+  });
+
+  it('re-prompts on an unknown or inactive merchant', async () => {
+    vi.mocked(loadSession).mockResolvedValue(merchantSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    const result = await post({ ...validBody, user_input: '9999', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).toHaveBeenCalledWith(mockClient, '9999');
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant', user_input: '9999' }),
+    );
+  });
+
+  it('ends the session once five merchant attempts have failed', async () => {
+    vi.mocked(loadSession).mockResolvedValue(merchantSession);
+    vi.mocked(countFailedMerchantAttempts).mockResolvedValue(5);
+
+    const result = await post({ ...validBody, user_input: '4521', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: tooManyAttemptsMenu(),
+      continue_session: false,
+    });
+    expect(countFailedMerchantAttempts).toHaveBeenCalledWith(
+      mockClient,
+      merchantSession.session_id,
+      merchantSession.created_at,
+    );
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', user_input: '4521', continue_session: false }),
+    );
+  });
+});
+
+describe('amount step (§6.4, §6.5, §9.8)', () => {
+  const amountSession = sessionWith({ step: 'amount', merchant_code: '4521' });
+
+  it('shows the confirmation screen and moves to confirm for a valid amount', async () => {
+    vi.mocked(loadSession).mockResolvedValue(amountSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+    const result = await post({ ...validBody, user_input: '250', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: confirmationMenu({
+        merchantName: 'ABC Wholesale',
+        merchantCode: '4521',
+        amount: 250,
+      }),
+      continue_session: true,
+    });
+    expectUssdResponse(result.body);
+
+    const menu = String(result.body.response_string);
+    expect(menu).toContain('ABC Wholesale');
+    expect(menu).toContain('K250');
+    expect(menu).toContain('Fee: K10');
+    expect(menu).toContain('Total: K260');
+    expect(menu).toContain('1. Confirm');
+    expect(menu).toContain('2. Change amount');
+    expect(menu).toContain('0. Cancel');
+
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'confirm', amount: '250', merchant_code: '4521' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'confirm', user_input: '250', continue_session: true }),
+    );
+  });
+
+  it('re-prompts for a zero amount and stays on the amount step', async () => {
+    vi.mocked(loadSession).mockResolvedValue(amountSession);
+
+    const result = await post({ ...validBody, user_input: '0', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(amountPrompt()),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', user_input: '0' }),
+    );
+  });
+
+  it('shows the amount-too-large screen for an amount over the cap', async () => {
+    vi.mocked(loadSession).mockResolvedValue(amountSession);
+
+    const result = await post({ ...validBody, user_input: '1000000', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: amountTooLargeMenu(),
+      continue_session: true,
+    });
+    expect(loadActiveMerchant).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', user_input: '1000000' }),
+    );
+  });
+
+  it('returns to the merchant step when the stored merchant is gone', async () => {
+    vi.mocked(loadSession).mockResolvedValue(amountSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    const result = await post({ ...validBody, user_input: '250', is_new_request: false });
+
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(merchantPrompt()),
+      continue_session: true,
+    });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'merchant', user_input: '250' }),
+    );
+  });
+});
+
+describe('confirm step (§6.4, §6.5; no payment in Phase 3)', () => {
+  const confirmSession = sessionWith({
+    step: 'confirm',
+    merchant_code: '4521',
+    amount: '250',
+  });
+
+  it('returns to the amount step when the subscriber changes the amount', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+
+    const result = await post({ ...validBody, user_input: '2', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ response_string: amountPrompt(), continue_session: true });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'amount', user_input: '2', continue_session: true }),
+    );
+  });
+
+  it('cancels the session when the subscriber chooses 0', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+
+    const result = await post({ ...validBody, user_input: '0', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ response_string: cancelledMenu(), continue_session: false });
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', user_input: '0', continue_session: false }),
+    );
+  });
+
+  it('re-shows the confirmation on 1 without calling TessaPay', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
+    const result = await post({ ...validBody, user_input: '1', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(
+        confirmationMenu({ merchantName: 'ABC Wholesale', merchantCode: '4521', amount: 250 }),
+      ),
+      continue_session: true,
+    });
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'confirm' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'confirm', user_input: '1', continue_session: true }),
+    );
+  });
+
+  it('falls back to the invalid-option welcome when the merchant is gone', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue(null);
+
+    const result = await post({ ...validBody, user_input: '1', is_new_request: false });
+
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(welcomeMenu()),
+      continue_session: true,
+    });
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('status reference step (§6.7)', () => {
+  const statusSession = sessionWith({ step: 'status_ref' });
+
+  it('re-prompts on an invalid transaction reference', async () => {
+    vi.mocked(loadSession).mockResolvedValue(statusSession);
+
+    const result = await post({ ...validBody, user_input: '#', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: invalidOptionMenu(statusReferencePrompt()),
+      continue_session: true,
+    });
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'status_ref' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'status_ref', user_input: '#' }),
+    );
+  });
+
+  it('returns the Phase 3 status stub for a valid reference and ends the session', async () => {
+    vi.mocked(loadSession).mockResolvedValue(statusSession);
+
+    const result = await post({ ...validBody, user_input: '123456', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: statusUnavailableMenu(),
+      continue_session: false,
+    });
+    expect(checkPaymentStatus).toHaveBeenCalledWith('123456');
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete' }),
+    );
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', user_input: '123456', continue_session: false }),
+    );
+  });
+});
+
+describe('menu flow end-to-end (§6.4)', () => {
+  it('walks welcome → merchant → amount → confirm → change amount', async () => {
+    let store: UssdSession | null = null;
+
+    vi.mocked(createSession).mockImplementation(async (_client, input) => {
+      store = sessionWith({
+        session_id: input.session_id,
+        msisdn: input.msisdn,
+        entry_path: input.entry_path,
+      });
+      return store;
+    });
+    vi.mocked(saveSession).mockImplementation(async (_client, session) => {
+      store = { ...session, updated_at: '2026-01-01T00:00:01.000Z' };
+      return store;
+    });
+    vi.mocked(loadSession).mockImplementation(async () => store);
+    vi.mocked(loadActiveMerchant).mockImplementation(async (_client, merchantCode) =>
+      merchantCode === '4521' ? { id: '4521', name: 'ABC Wholesale' } : null,
+    );
+
+    const welcome = await post({ ...validBody, user_input: '113*149', is_new_request: true });
+    expect(welcome.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
+
+    const merchant = await post({ ...validBody, user_input: '1', is_new_request: false });
+    expect(merchant.body).toEqual({ response_string: merchantPrompt(), continue_session: true });
+
+    const amount = await post({ ...validBody, user_input: '4521', is_new_request: false });
+    expect(amount.body).toEqual({ response_string: amountPrompt(), continue_session: true });
+
+    const confirm = await post({ ...validBody, user_input: '250', is_new_request: false });
+    expect(confirm.body).toEqual({
+      response_string: confirmationMenu({
+        merchantName: 'ABC Wholesale',
+        merchantCode: '4521',
+        amount: 250,
+      }),
+      continue_session: true,
+    });
+
+    const change = await post({ ...validBody, user_input: '2', is_new_request: false });
+    expect(change.body).toEqual({ response_string: amountPrompt(), continue_session: true });
+    expect(store).toMatchObject({ step: 'amount', merchant_code: '4521', amount: '250' });
   });
 });
 
