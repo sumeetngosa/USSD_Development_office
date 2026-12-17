@@ -126,12 +126,13 @@ describe('payment screens', () => {
     );
   });
 
-  it('offers a retry when payment fails', () => {
+  it('ends the session when payment fails', () => {
     const menu = paymentFailedMenu();
 
-    expect(menu).toContain('Payment failed. Try again.');
-    expect(menu).toContain('1. Retry');
-    expect(menu).toContain('0. Cancel');
+    expect(menu).toBe('Payment failed. Try again.');
+    expect(menu.startsWith(HEADER)).toBe(false);
+    expect(menu).not.toContain('1. Retry');
+    expect(menu).not.toContain('0. Cancel');
   });
 });
 

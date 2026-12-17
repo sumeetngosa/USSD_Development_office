@@ -92,9 +92,9 @@ export function paymentSuccessMenu(txnRef: string): string {
   return `Payment initiated.\nClose this prompt and wait for Mobile money prompt\nRef: ${txnRef}\n`;
 }
 
-/** §6.6: payment failure, with a retry path. */
+/** §6.6: payment failure. Terminal screen, no header; the subscriber redials. */
 export function paymentFailedMenu(): string {
-  return screen('Payment failed. Try again.', '', '1. Retry', '0. Cancel');
+  return 'Payment failed. Try again.';
 }
 
 /** §6.4: subscriber exits before paying. Terminal screen, no header. */
