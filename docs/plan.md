@@ -60,7 +60,7 @@
 | A | Dwight | `TESSAPAY_API_URL`, `TESSAPAY_API_KEY` | §6.6 (payment initiation), §7 (txn_ref in sessions), §9.4 (secret handling), §8 (payment API call) |
 | B | Jim | — | §6.6 (error handling + retry), §9.4, §10 (lib/ussd/payment.ts, txn-ref.ts), §13 (success screen) |
 
-**Done when:** Confirm → calls `POST https://ussdapi.tessapay.com/pay-test` → returns `Ref: TP123456` → `continue_session: false`; failed payment shows retry option.
+**Done when:** Confirm → calls `POST https://api.tessapay.com/payussd` → returns `Ref: TP123456` → `continue_session: false`; a failed payment shows "Payment failed. Try again." and ends the session (subscriber redials).
 
 ---
 
