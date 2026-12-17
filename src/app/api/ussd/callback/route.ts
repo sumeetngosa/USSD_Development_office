@@ -209,14 +209,14 @@ function isAmountAboveCap(value: string): boolean {
 
 /**
  * Persist the resulting session and write exactly one `ussd_events` row for
- * the request. The event step is the step the subscriber is now on, so a
- * failed merchant try records `merchant` and counts toward §9.9.
+ * the request.
  *
- * `eventStep` overrides that default for the one exception in the flow: the
- * amount→merchant bounce (§6.4, inactive stored merchant). The session moves
- * to `merchant` so the next input is a code, but no code was entered for this
- * request, so the event must keep `amount` and must not consume one of the
- * five §9.9 tries.
+ * `eventStep` is the step the input was received at; by default the event
+ * records the resulting step. Two call sites override it: the welcome→merchant
+ * prompt passes `welcome` (the session moves to `merchant`), so only actual
+ * merchant-code entries are recorded as `merchant` and count toward §9.9; the
+ * amount→merchant bounce passes `amount`, because that request entered an
+ * amount rather than a code and must not consume one of the five tries.
  */
 async function finishRequest(
   client: SupabaseClient,
@@ -256,6 +256,8 @@ async function handleWelcome(
       { ...session, step: 'merchant' },
       response,
       'Opened merchant prompt.',
+      // The prompt belongs to the welcome choice, not to a merchant-code try.
+      'welcome',
     );
   }
 
