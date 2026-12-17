@@ -297,17 +297,16 @@ tessapay-ussd/
 
 | Name | Used By | Public/Secret | Description |
 |------|---------|---------------|-------------|
-| `NEXT_PUBLIC_APP_NAME` | All | Public | "TessaPay USSD" |
 | `SUPABASE_URL` | `lib/db/client.ts` | Secret | Supabase project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | `lib/db/client.ts` | Secret | Service role key (bypasses RLS) |
 | `ONTECH_GATEWAY_IPS` | `lib/security/gateway-verify.ts` | Secret | Comma-separated CIDR ranges for gateway IPs |
+| `USSD_ALLOW_UNVERIFIED_GATEWAY` | `lib/security/gateway-verify.ts` | Public | `"true"` on Preview only; ignored in Production |
 | `TESSAPAY_API_URL` | `lib/ussd/payment.ts` | Public | `https://api.tessapay.com` (base; the client appends `/payussd`) |
 | `TESSAPAY_API_KEY` | `lib/ussd/payment.ts` | Secret | API key for payment endpoint |
-| `USSD_FEE_KWACHA` | `lib/ussd/menus.ts` | Public | `"10"` (fixed fee) |
-| `USSD_MAX_AMOUNT` | `lib/ussd/validation.ts` | Public | `"999999"` |
-| `USSD_SESSION_TTL_SECONDS` | `lib/ussd/session.ts` | Public | `"300"` (5 min) |
 | `CLERK_SECRET_KEY` | `middleware.ts` | Secret | For admin routes |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` | `layout.tsx` | Public | Clerk frontend key |
+
+> The app name, fixed fee, amount cap and session TTL are **compile-time constants** in `src/lib/constants.ts`, not environment variables (§9.7 requires the fee to stay hardcoded). Changing them is a code change, not a config change.
 
 ---
 
