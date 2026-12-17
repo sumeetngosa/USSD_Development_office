@@ -28,6 +28,10 @@ vi.mock('@/lib/ussd/status', () => ({
   checkPaymentStatus: vi.fn(),
 }));
 
+vi.mock('@/lib/ussd/payment', () => ({
+  initiatePayment: vi.fn(),
+}));
+
 import { POST } from '@/app/api/ussd/callback/route';
 import { getAdminClient } from '@/lib/db/client';
 import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
@@ -38,6 +42,8 @@ import {
   confirmationMenu,
   invalidOptionMenu,
   merchantPrompt,
+  paymentFailedMenu,
+  paymentSuccessMenu,
   serviceErrorMenu,
   statusReferencePrompt,
   statusUnavailableMenu,
@@ -46,6 +52,7 @@ import {
   welcomeMenu,
 } from '@/lib/ussd/menus';
 import { loadActiveMerchant } from '@/lib/ussd/merchants';
+import { initiatePayment } from '@/lib/ussd/payment';
 import {
   countActiveSessions,
   createSession,
@@ -144,6 +151,7 @@ beforeEach(() => {
   vi.mocked(loadActiveMerchant).mockResolvedValue(null);
   vi.mocked(countFailedMerchantAttempts).mockResolvedValue(0);
   vi.mocked(checkPaymentStatus).mockResolvedValue({ kind: 'unavailable' });
+  vi.mocked(initiatePayment).mockResolvedValue({ kind: 'ok', reference: 'TP123456' });
 
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -769,7 +777,7 @@ describe('amount step (§6.4, §6.5, §9.8)', () => {
   });
 });
 
-describe('confirm step (§6.4, §6.5; no payment in Phase 3)', () => {
+describe('confirm step (§6.4, §6.5, §6.6)', () => {
   const confirmSession = sessionWith({
     step: 'confirm',
     merchant_code: '4521',
@@ -791,6 +799,7 @@ describe('confirm step (§6.4, §6.5; no payment in Phase 3)', () => {
       mockClient,
       expect.objectContaining({ step: 'amount', user_input: '2', continue_session: true }),
     );
+    expect(initiatePayment).not.toHaveBeenCalled();
   });
 
   it('cancels the session when the subscriber chooses 0', async () => {
@@ -808,30 +817,61 @@ describe('confirm step (§6.4, §6.5; no payment in Phase 3)', () => {
       mockClient,
       expect.objectContaining({ step: 'complete', user_input: '0', continue_session: false }),
     );
+    expect(initiatePayment).not.toHaveBeenCalled();
   });
 
-  it('re-shows the confirmation on 1 without calling TessaPay', async () => {
+  it('initiates payment for the total on 1 and ends on success', async () => {
     vi.mocked(loadSession).mockResolvedValue(confirmSession);
     vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+    vi.mocked(initiatePayment).mockResolvedValue({ kind: 'ok', reference: 'TP123456' });
 
     const result = await post({ ...validBody, user_input: '1', is_new_request: false });
 
     expect(result.status).toBe(200);
     expect(result.body).toEqual({
-      response_string: invalidOptionMenu(
-        confirmationMenu({ merchantName: 'ABC Wholesale', merchantCode: '4521', amount: 250 }),
-      ),
-      continue_session: true,
+      response_string: paymentSuccessMenu('TP123456'),
+      continue_session: false,
     });
-    expect(checkPaymentStatus).not.toHaveBeenCalled();
+    // §6.5/§6.6: the stored amount is the merchant amount, so the fixed fee is
+    // added before the call — the subscriber pays the total the screen showed.
+    expect(initiatePayment).toHaveBeenCalledWith({
+      amount: 260,
+      phonenumber: MSISDN,
+    });
     expect(saveSession).toHaveBeenCalledWith(
       mockClient,
-      expect.objectContaining({ step: 'confirm' }),
+      expect.objectContaining({ step: 'complete', txn_ref: 'TP123456' }),
     );
+    expect(recordEvent).toHaveBeenCalledTimes(1);
     expect(recordEvent).toHaveBeenCalledWith(
       mockClient,
-      expect.objectContaining({ step: 'confirm', user_input: '1', continue_session: true }),
+      expect.objectContaining({ step: 'complete', user_input: '1', continue_session: false }),
     );
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
+  });
+
+  it('ends the session on payment failure so the subscriber redials', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+    vi.mocked(initiatePayment).mockResolvedValue({ kind: 'failed' });
+
+    const result = await post({ ...validBody, user_input: '1', is_new_request: false });
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      response_string: paymentFailedMenu(),
+      continue_session: false,
+    });
+    expect(initiatePayment).toHaveBeenCalledWith({ amount: 260, phonenumber: MSISDN });
+    const saved = vi.mocked(saveSession).mock.calls[0]?.[1] as UssdSession;
+    expect(saved).toMatchObject({ step: 'complete' });
+    expect(saved.txn_ref).toBeUndefined();
+    expect(recordEvent).toHaveBeenCalledTimes(1);
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', user_input: '1', continue_session: false }),
+    );
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
   });
 
   it('falls back to the invalid-option welcome when the merchant is gone', async () => {
@@ -845,6 +885,7 @@ describe('confirm step (§6.4, §6.5; no payment in Phase 3)', () => {
       continue_session: true,
     });
     expect(checkPaymentStatus).not.toHaveBeenCalled();
+    expect(initiatePayment).not.toHaveBeenCalled();
     expect(saveSession).toHaveBeenCalledWith(
       mockClient,
       expect.objectContaining({ step: 'welcome' }),
