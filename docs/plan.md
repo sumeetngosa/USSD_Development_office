@@ -60,7 +60,7 @@
 | A | Dwight | `TESSAPAY_API_URL`, `TESSAPAY_API_KEY` | §6.6 (payment initiation), §7 (txn_ref in sessions), §9.4 (secret handling), §8 (payment API call) |
 | B | Jim | — | §6.6 (error handling + retry), §9.4, §10 (lib/ussd/payment.ts, txn-ref.ts), §13 (success screen) |
 
-**Done when:** Confirm → calls `POST https://api.tessapay.com/payussd` → returns `Ref: TP123456` → `continue_session: false`; a failed payment shows "Payment failed. Try again." and ends the session (subscriber redials).
+**Done when:** Confirm → calls `POST https://api.tessapay.com/payussd` → returns a `transaction_id` (e.g. `TXN123`) → `continue_session: false`; a failed payment shows "Payment failed. Try again." and ends the session (subscriber redials). The request/response shape is the one confirmed against TessaPay on 2026-12-18 in §6.6.
 
 ---
 
@@ -81,16 +81,16 @@
 ---
 
 ## Phase 6 — Production Fixes After Go-Live
-**Goal:** The live Ontech shortcode `*388*149#` enters the app cleanly, and a failed payment leaves a sanitized server-side reason in the logs.
+**Goal:** The live Ontech shortcode `*388*149#` enters the app cleanly, the TessaPay request matches the contract TessaPay confirmed, and a failed payment leaves a sanitized server-side reason in the logs.
 
 | Lane | Developer | Keys Needed | Includes (project.md) |
 |------|-----------|-------------|------------------------|
 | A | Jim | — | §6.1, §6.3, §6.4, §6.8, §13 (entry code `388*149`; plain welcome menu on the opening dial) |
-| B | Dwight | — | §6.6, §9.4, §9.12 (payment failure diagnostics; no key, phonenumber or payload logging) |
+| B | Dwight | — | §6.6, §9.4, §9.12 (payment contract, local phone format, response reference, failure diagnostics; no key, phonenumber or payload logging) |
 
-**Why:** Live testing on 2026-12-18 dialed `*388*149#` and got "Invalid option. Try again." above the welcome menu, and a confirmed payment returned "Payment failed. Try again." with no server-side reason. The entry code was documented and coded as `113*149`; the Ontech live code is `388*149`. Payment failures were silent because `initiatePayment` returned `{ kind: 'failed' }` on every path without logging which one.
+**Why:** Live testing on 2026-12-18 dialed `*388*149#` and got "Invalid option. Try again." above the welcome menu, and a confirmed payment returned "Payment failed. Try again." with no server-side reason. The entry code was documented and coded as `113*149`; the Ontech live code is `388*149`. Payment failures were silent because `initiatePayment` returned `{ kind: 'failed' }` on every path without logging which one; with diagnostics on, the live failure showed `status=400`, traced to our payload using `phonenumber`/12-digit MSISDN/numeric amount/`AppId` while TessaPay expects `phoneNumber`/local `0XXXXXXXXX`/string amount/`UserId`, and to our client expecting a `Ref` while the API returns `transaction_id`.
 
-**Done when:** a live `*388*149#` dial shows the plain welcome menu with no error notice; `*388*149*4521*250#` reaches confirmation; a failed live payment writes one sanitized `[ussd/payment] Payment failed reason=... status=... config=...` line to Vercel logs.
+**Done when:** a live `*388*149#` dial shows the plain welcome menu with no error notice; `*388*149*4521*250#` reaches confirmation; a live payment succeeds and the success screen shows the TessaPay transaction id; a failed live payment writes one sanitized `[ussd/payment] Payment failed reason=... status=... config=...` line to Vercel logs.
 
 ---
 
