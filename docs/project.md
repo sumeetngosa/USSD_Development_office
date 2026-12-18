@@ -4,7 +4,7 @@
 
 | User | What they do | Where |
 |------|--------------|-------|
-| **Subscriber (End User)** | Dials `*113*149#` (or `*113*149*...#`) on Airtel Zambia, MTN Zambia, or Zamtel; navigates USSD menus; confirms payments; receives payment references | Mobile phone (USSD session) |
+| **Subscriber (End User)** | Dials `*388*149#` (or `*388*149*...#`) on Airtel Zambia, MTN Zambia, or Zamtel; navigates USSD menus; confirms payments; receives payment references | Mobile phone (USSD session) |
 | **Merchant** | Receives payments initiated via USSD; identified by merchant code (e.g., `4521`) | Backend system (TessaPay API) |
 | **System Operator** | Monitors USSD sessions; views logs; manages merchant codes and fee configuration | Admin dashboard (out of scope for MVP) |
 
@@ -14,7 +14,7 @@
 
 The complete subscriber journey from dial to payment confirmation:
 
-1. **Subscriber dials** `*113*149#` (or `*113*149*merchant*amount#`)
+1. **Subscriber dials** `*388*149#` (or `*388*149*merchant*amount#`)
 2. **Ontech Gateway** receives USSD request from MNO (Airtel/MTN/Zamtel)
 3. **Gateway POSTs** JSON to our HTTPS callback URL (`/api/ussd/callback`)
 4. **Our app** parses `session_id`, `msisdn`, `user_input`, `is_new_request`
@@ -29,8 +29,8 @@ The complete subscriber journey from dial to payment confirmation:
 13. **Subscriber closes** USSD prompt, waits for mobile money prompt on phone
 
 **Two entry paths converge at confirmation:**
-- **Direct dial**: `*113*149*4521*250#` → jumps straight to confirmation (Step 4 in Example 1)
-- **Menu dial**: `*113*149#` → welcome → merchant → amount → confirmation (Example 2)
+- **Direct dial**: `*388*149*4521*250#` → jumps straight to confirmation (Step 4 in Example 1)
+- **Menu dial**: `*388*149#` → welcome → merchant → amount → confirmation (Example 2)
 
 ---
 
@@ -84,7 +84,7 @@ The complete subscriber journey from dial to payment confirmation:
 | **Input** | JSON: `{ session_id, msisdn, user_input, is_new_request }` |
 | **Output** | JSON: `{ response_string, continue_session }` |
 | **Timeout** | Must respond within 10 seconds (gateway requirement) |
-| **Done when** | `curl -X POST <url> -d '{"session_id":"test","msisdn":"260971234567","user_input":"113*149","is_new_request":true}' -H "Content-Type: application/json` returns valid menu JSON |
+| **Done when** | `curl -X POST <url> -d '{"session_id":"test","msisdn":"260971234567","user_input":"388*149","is_new_request":true}' -H "Content-Type: application/json` returns the plain welcome menu (no "Invalid option" notice) |
 
 ### 6.2 Session State Machine
 | Aspect | Detail |
@@ -94,22 +94,22 @@ The complete subscriber journey from dial to payment confirmation:
 | **TTL** | Lazy expiry: a session whose `updated_at` is older than `USSD_SESSION_TTL_SECONDS` is expired on read; there is no separate cleanup job |
 | **Done when** | Subscriber can navigate menu → confirm → get reference; session expires after 5 min inactivity |
 
-### 6.3 Direct-Dial Parser (`*113*149*merchant*amount#`)
+### 6.3 Direct-Dial Parser (`*388*149*merchant*amount#`)
 | Aspect | Detail |
 |--------|--------|
-| **Parses** | `user_input` like `113*149*4521*250` → `{ merchant: "4521", amount: "250" }` |
+| **Parses** | `user_input` like `388*149*4521*250` → `{ merchant: "4521", amount: "250" }` |
 | **Validation** | Merchant exists in DB; amount > 0; numeric |
 | **Flow** | Jumps straight to confirmation screen (skip welcome/merchant/amount steps) |
-| **Done when** | `*113*149*4521*250#` shows confirmation screen with correct merchant + amount |
+| **Done when** | `*388*149*4521*250#` shows confirmation screen with correct merchant + amount |
 
-### 6.4 Menu-Dial Flow (`*113*149#`)
+### 6.4 Menu-Dial Flow (`*388*149#`)
 | Step | Screen | Input Expected | Next |
 |------|--------|----------------|------|
 | 1 | Welcome: `1. Pay merchant / 2. Check status / 0. Exit` | `1` / `2` / `0` | 2 / status / end |
 | 2 | Enter merchant code | 4-digit code | 3 |
 | 3 | Enter amount | numeric | 4 |
 | 4 | Confirmation (same as direct-dial) | `1` / `2` / `0` | pay / 3 / end |
-| **Done when** | Full menu flow works end-to-end from `*113*149#` |
+| **Done when** | Full menu flow works end-to-end from `*388*149#` |
 
 ### 6.5 Confirmation Screen
 | Aspect | Detail |

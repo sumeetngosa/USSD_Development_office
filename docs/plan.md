@@ -29,19 +29,19 @@
 ---
 
 ## Phase 2 — Direct-Dial Parser + Confirmation Screen
-**Goal:** `*113*149*merchant*amount#` jumps straight to confirmation with correct data.
+**Goal:** `*388*149*merchant*amount#` jumps straight to confirmation with correct data.
 
 | Lane | Developer | Keys Needed | Includes (project.md) |
 |------|-----------|-------------|------------------------|
 | A | Dwight | — | §6.3 (direct-dial parser), §6.5 (confirmation screen), §7 (merchants table), §9.7, §9.8 (fee/amount security) |
 | B | Jim | — | §6.8 (merchant/amount validation), §7 (merchant seeding), §10 (lib/ussd/parser.ts, menus.ts), §13 (design) |
 
-**Done when:** `curl` with `user_input: "113*149*4521*250"` shows confirmation: merchant "ABC Wholesale", amount 250, fee K10, total K260, options 1/2/0.
+**Done when:** `curl` with `user_input: "388*149*4521*250"` shows confirmation: merchant "ABC Wholesale", amount 250, fee K10, total K260, options 1/2/0.
 
 ---
 
 ## Phase 3 — Menu-Dial Flow (Welcome → Merchant → Amount → Confirm)
-**Goal:** `*113*149#` walks full menu path to same confirmation screen.
+**Goal:** `*388*149#` walks full menu path to same confirmation screen.
 
 | Lane | Developer | Keys Needed | Includes (project.md) |
 |------|-----------|-------------|------------------------|
@@ -80,6 +80,20 @@
 
 ---
 
+## Phase 6 — Production Fixes After Go-Live
+**Goal:** The live Ontech shortcode `*388*149#` enters the app cleanly, and a failed payment leaves a sanitized server-side reason in the logs.
+
+| Lane | Developer | Keys Needed | Includes (project.md) |
+|------|-----------|-------------|------------------------|
+| A | Jim | — | §6.1, §6.3, §6.4, §6.8, §13 (entry code `388*149`; plain welcome menu on the opening dial) |
+| B | Dwight | — | §6.6, §9.4, §9.12 (payment failure diagnostics; no key, phonenumber or payload logging) |
+
+**Why:** Live testing on 2026-12-18 dialed `*388*149#` and got "Invalid option. Try again." above the welcome menu, and a confirmed payment returned "Payment failed. Try again." with no server-side reason. The entry code was documented and coded as `113*149`; the Ontech live code is `388*149`. Payment failures were silent because `initiatePayment` returned `{ kind: 'failed' }` on every path without logging which one.
+
+**Done when:** a live `*388*149#` dial shows the plain welcome menu with no error notice; `*388*149*4521*250#` reaches confirmation; a failed live payment writes one sanitized `[ussd/payment] Payment failed reason=... status=... config=...` line to Vercel logs.
+
+---
+
 ## Keys the Product Owner Must Provide
 
 | Key | Phase Needed | Where Stored |
@@ -102,4 +116,5 @@
 ## Production Goes Live Once
 - Phase 5, Lane A merges to `main`
 - Product Owner registers production callback URL with Ontech gateway
-- No further phases planned for MVP
+- Phase 6 is a post-go-live fix phase, not a new launch: it corrects the entry code and adds payment diagnostics
+- No further feature phases planned for MVP
