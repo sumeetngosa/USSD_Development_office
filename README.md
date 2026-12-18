@@ -1,7 +1,7 @@
 # TessaPay USSD
 
-USSD payments platform for Zambian mobile money. Subscribers dial `*113*149#` (menu
-flow) or `*113*149*merchant*amount#` (direct dial); the Ontech gateway forwards each
+USSD payments platform for Zambian mobile money. Subscribers dial `*388*149#` (menu
+flow) or `*388*149*merchant*amount#` (direct dial); the Ontech gateway forwards each
 step to our `POST /api/ussd/callback` endpoint, and the app drives the session through
 confirmation and a TessaPay payment.
 
@@ -72,8 +72,8 @@ at 8 seconds):
 ```bash
 curl -X POST https://<preview-host>/api/ussd/callback \
   -H "Content-Type: application/json" \
-  -d '{"session_id":"test","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'
-# {"response_string":"TESSAYPAY USSD\n\nDial *113*149# to pay a merchant.\n\n1. Pay merchant\n2. Check status\n0. Exit","continue_session":true}
+  -d '{"session_id":"test","msisdn":"260971234567","user_input":"388*149","is_new_request":true}'
+# {"response_string":"TESSAYPAY USSD\n\nDial *388*149# to pay a merchant.\n\n1. Pay merchant\n2. Check status\n0. Exit","continue_session":true}
 ```
 
 Request fields are `session_id`, `msisdn` (Zambian format, `260XXXXXXXXX`),
@@ -87,19 +87,21 @@ fails the Zod schema gets `400 {"error":"invalid_request"}`.
 
 ### Direct dial
 
-`*113*149*merchant*amount#` skips the menus and lands on the §6.5 confirmation.
+`*388*149*merchant*amount#` skips the menus and lands on the §6.5 confirmation.
 The merchant code must exist and be active in `merchants`.
 
 ```bash
 curl -X POST https://<preview-host>/api/ussd/callback \
   -H "Content-Type: application/json" \
-  -d '{"session_id":"d1","msisdn":"260971234567","user_input":"113*149*4521*250","is_new_request":true}'
+  -d '{"session_id":"d1","msisdn":"260971234567","user_input":"388*149*4521*250","is_new_request":true}'
 # {"response_string":"TESSAYPAY USSD\n\nPay ABC Wholesale K250?\nMerchant: 4521\nFee: K10\nTotal: K260\n\n1. Confirm\n2. Change amount\n0. Cancel","continue_session":true}
 ```
 
-A malformed dial or an unknown/inactive merchant returns the invalid-option
-welcome. An amount above `MAX_AMOUNT_KWACHA` returns the "Amount too large"
-screen and keeps the merchant in the session for the Phase 3 amount step.
+A malformed opening dial (for example the old `113*149` dial) gets the plain
+welcome menu with no invalid-option notice; an unknown/inactive merchant returns
+the invalid-option welcome. An amount above `MAX_AMOUNT_KWACHA` returns the
+"Amount too large" screen and keeps the merchant in the session for the Phase 3
+amount step.
 
 ### Menu dial
 
@@ -108,7 +110,7 @@ The menu flow keeps one `session_id` across every step and sends
 
 ```bash
 HOST=https://<preview-host>
-BODY='{"session_id":"m1","msisdn":"260971234567","user_input":"113*149","is_new_request":true}'
+BODY='{"session_id":"m1","msisdn":"260971234567","user_input":"388*149","is_new_request":true}'
 
 # 1. Opening dial → welcome
 curl -X POST "$HOST/api/ussd/callback" -H "Content-Type: application/json" -d "$BODY"

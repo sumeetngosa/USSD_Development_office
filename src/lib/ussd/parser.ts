@@ -6,7 +6,8 @@ import { parseAmount, parseMerchantCode, UssdValidationError } from '@/lib/ussd/
  * owns merchant-existence checks. Structural problems, a bad merchant code and
  * a zero/non-numeric amount are all `malformed`; only a numeric amount above
  * the cap gets its own reason so the caller can keep the merchant context
- * (§9.8).
+ * (§9.8). One optional leading `*` and one optional trailing `#` are
+ * normalised away before the prefix is matched.
  */
 
 export interface DirectDial {
@@ -25,9 +26,21 @@ function isAmountAboveCap(value: string): boolean {
   return /^\d+$/.test(value) && Number(value) > MAX_AMOUNT_KWACHA;
 }
 
+/**
+ * A gateway may forward the `*` the subscriber sees on the phone. Strip exactly
+ * one optional leading `*` so `*388*149` and `388*149` are the same dial. The
+ * prefix match below still has to succeed, so no second prefix is accepted;
+ * a second leading `*` stays malformed.
+ */
+export function normaliseDial(userInput: string): string {
+  return userInput.startsWith('*') ? userInput.slice(1) : userInput;
+}
+
 export function parseDirectDial(userInput: string): DirectDialResult {
-  // Gateways may append the closing `#`; one trailing marker is optional.
-  const dial = userInput.endsWith('#') ? userInput.slice(0, -1) : userInput;
+  // One optional leading `*` (the gateway may include the phone's star), then
+  // one optional trailing `#` (the gateway may append the closing marker).
+  const normalised = normaliseDial(userInput);
+  const dial = normalised.endsWith('#') ? normalised.slice(0, -1) : normalised;
 
   // Only the exact menu dial is not this parser's business; any other dial
   // that is not the gateway prefix plus a payload is malformed.

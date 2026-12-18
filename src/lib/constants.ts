@@ -7,10 +7,10 @@
 export const APP_NAME = 'TessaPay USSD';
 
 // Subscriber entry code shown in the USSD menu.
-export const USSD_CODE = '*113*149#';
+export const USSD_CODE = '*388*149#';
 
 // Gateway routing prefix used by Ontech.
-export const TESSAPAY_USSD_PREFIX = '113*149';
+export const TESSAPAY_USSD_PREFIX = '388*149';
 
 export const CURRENCY = 'ZMW';
 export const COUNTRY_CODE = '260'; // Zambia

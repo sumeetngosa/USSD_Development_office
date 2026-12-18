@@ -17,8 +17,8 @@ describe('app constants', () => {
   });
 
   it('exposes the gateway subscriber entry code', () => {
-    expect(USSD_CODE).toBe('*113*149#');
-    expect(TESSAPAY_USSD_PREFIX).toBe('113*149');
+    expect(USSD_CODE).toBe('*388*149#');
+    expect(TESSAPAY_USSD_PREFIX).toBe('388*149');
   });
 
   it('locks the payment limits and session lifetime', () => {

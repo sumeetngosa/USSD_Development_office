@@ -62,7 +62,7 @@ async function send(
 
 /** The menu dial followed by `input`, then open the merchant prompt. */
 async function openMerchantPrompt(request: APIRequestContext, identity: Identity) {
-  const welcome = await send(request, identity, '113*149', true);
+  const welcome = await send(request, identity, '388*149', true);
   expect(welcome.response_string).toContain('1. Pay merchant');
 
   const prompt = await send(request, identity, '1', false);
@@ -97,7 +97,7 @@ test.describe('direct dial (§6.3, §6.5)', () => {
   test('opens the confirmation screen with merchant, amount, fee and total', async ({ request }) => {
     const identity = newIdentity();
 
-    const confirmation = await send(request, identity, '113*149*4521*250', true);
+    const confirmation = await send(request, identity, '388*149*4521*250', true);
 
     expectConfirmation(confirmation, 250, 260);
   });
@@ -105,7 +105,7 @@ test.describe('direct dial (§6.3, §6.5)', () => {
   test('rejects an unknown merchant with the invalid-option welcome', async ({ request }) => {
     const identity = newIdentity();
 
-    const response = await send(request, identity, '113*149*9999*250', true);
+    const response = await send(request, identity, '388*149*9999*250', true);
 
     expect(response.continue_session).toBe(true);
     expect(response.response_string).toContain('Invalid option. Try again.');
@@ -119,8 +119,10 @@ test.describe('menu dial (§6.4, §6.5)', () => {
   }) => {
     const identity = newIdentity();
 
-    const welcome = await send(request, identity, '113*149', true);
+    const welcome = await send(request, identity, '388*149', true);
     expect(welcome.continue_session).toBe(true);
+    // The opening dial must show the plain welcome, not the §6.8 notice.
+    expect(welcome.response_string).not.toContain('Invalid option');
     expect(welcome.response_string).toContain('1. Pay merchant');
     expect(welcome.response_string).toContain('2. Check status');
     expect(welcome.response_string).toContain('0. Exit');
@@ -195,7 +197,7 @@ test.describe('status path (§6.7)', () => {
   test('asks for a reference and ends on the status-unavailable stub', async ({ request }) => {
     const identity = newIdentity();
 
-    await send(request, identity, '113*149', true);
+    await send(request, identity, '388*149', true);
     const prompt = await send(request, identity, '2', false);
     expect(prompt.continue_session).toBe(true);
     expect(prompt.response_string).toContain('Enter transaction reference:');
@@ -213,7 +215,7 @@ test.describe('replay protection (§9.5)', () => {
   }) => {
     const identity = newIdentity();
 
-    await send(request, identity, '113*149', true);
+    await send(request, identity, '388*149', true);
 
     // `1` advances welcome → merchant. Replaying it must not be processed as a
     // merchant code (which would return "Invalid option. Try again.").

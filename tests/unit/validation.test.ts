@@ -21,7 +21,7 @@ import {
 const validGatewayRequest = {
   session_id: 'sess-123',
   msisdn: '260971234567',
-  user_input: '113*149',
+  user_input: '388*149',
   is_new_request: true,
 };
 
@@ -84,11 +84,11 @@ describe('gateway request schema', () => {
 
 describe('raw user_input', () => {
   it('passes through only digits, * and #', () => {
-    expect(parseUserInput('113*149*4521*250')).toBe('113*149*4521*250');
+    expect(parseUserInput('388*149*4521*250')).toBe('388*149*4521*250');
   });
 
   it('rejects anything else before business logic sees it', () => {
-    expect(() => parseUserInput('113*149; select 1')).toThrow(UssdValidationError);
+    expect(() => parseUserInput('388*149; select 1')).toThrow(UssdValidationError);
   });
 });
 
