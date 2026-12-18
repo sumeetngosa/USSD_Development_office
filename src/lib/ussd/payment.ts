@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { CURRENCY } from '@/lib/constants';
-import { createTxnRef } from '@/lib/ussd/txn-ref';
 import { toLocalMsisdn } from '@/lib/utils/phone';
 
 /**
@@ -26,6 +25,8 @@ export interface PaymentInput {
   phonenumber: string;
   /** The merchant code the subscriber entered; sent as TessaPay `metadata.UserId`. */
   merchantCode: string;
+  /** The reference already shown to the subscriber; sent as `metadata.txn`. */
+  txn: string;
 }
 
 type PaymentFailureReason =
@@ -40,7 +41,8 @@ type PaymentFailureReason =
 type ConfigState = 'present' | 'missing_url' | 'missing_key' | 'missing_both';
 
 const PAYMENT_PATH = '/payussd';
-// §9.12: the callback function has 8s; leave room for the rest of the request.
+// §6.6: this call now runs after the callback has answered, inside the 15s
+// function budget; 5s bounds it so the post-response task always finishes.
 const PAYMENT_TIMEOUT_MS = 5000;
 
 interface PaymentPayload {
@@ -166,7 +168,7 @@ export async function initiatePayment(input: PaymentInput): Promise<PaymentResul
     amount: String(input.amount),
     currency: CURRENCY,
     metadata: {
-      txn: createTxnRef(),
+      txn: input.txn,
       UserId: input.merchantCode,
     },
   };

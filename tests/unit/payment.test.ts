@@ -5,18 +5,14 @@ import type { MockInstance } from 'vitest';
 // enforces the guard in the real app, so the unit test stubs it out.
 vi.mock('server-only', () => ({}));
 
-vi.mock('@/lib/ussd/txn-ref', () => ({
-  createTxnRef: vi.fn(() => 'txn-fixed'),
-}));
-
 import { initiatePayment } from '@/lib/ussd/payment';
-import { createTxnRef } from '@/lib/ussd/txn-ref';
 
 const API_URL = 'https://api.tessapay.com';
 const API_KEY = 'test-secret-key';
 const MSISDN = '260971234567';
 const LOCAL_MSISDN = '0971234567';
 const MERCHANT_CODE = '4521';
+const TXN = 'txn-abc123';
 
 /** The working response shape the PO supplied (redacted example). */
 const SUCCESS_BODY = {
@@ -45,11 +41,14 @@ function responseWith(body: unknown, options: { ok?: boolean; status?: number } 
   } as unknown as Response;
 }
 
-function pay(overrides: Partial<{ amount: number; phonenumber: string; merchantCode: string }> = {}) {
+function pay(
+  overrides: Partial<{ amount: number; phonenumber: string; merchantCode: string; txn: string }> = {},
+) {
   return initiatePayment({
     amount: 260,
     phonenumber: MSISDN,
     merchantCode: MERCHANT_CODE,
+    txn: TXN,
     ...overrides,
   });
 }
@@ -101,7 +100,6 @@ describe('initiatePayment', () => {
 
     expect(result).toEqual({ kind: 'ok', reference: 'TXN123' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(createTxnRef).toHaveBeenCalledTimes(1);
 
     const [url, init] = firstCall();
     expect(url).toBe(`${API_URL}/payussd`);
@@ -111,15 +109,15 @@ describe('initiatePayment', () => {
       Authorization: `Bearer ${API_KEY}`,
     });
 
-    // Pins the exact wire format: local phone, string amount, txn + UserId.
+    // Pins the exact wire format: local phone, string amount, caller txn + UserId.
     expect(init.body).toBe(
-      '{"phoneNumber":"0971234567","amount":"260","currency":"ZMW","metadata":{"txn":"txn-fixed","UserId":"4521"}}',
+      '{"phoneNumber":"0971234567","amount":"260","currency":"ZMW","metadata":{"txn":"txn-abc123","UserId":"4521"}}',
     );
     expect(JSON.parse(init.body ?? '')).toEqual({
       phoneNumber: LOCAL_MSISDN,
       amount: '260',
       currency: 'ZMW',
-      metadata: { txn: 'txn-fixed', UserId: MERCHANT_CODE },
+      metadata: { txn: TXN, UserId: MERCHANT_CODE },
     });
     // The old contract fields must not survive.
     expect(JSON.parse(init.body ?? '')).not.toHaveProperty('phonenumber');
@@ -133,6 +131,14 @@ describe('initiatePayment', () => {
     await pay({ merchantCode: '9999' });
 
     expect(JSON.parse(firstCall()[1].body ?? '').metadata.UserId).toBe('9999');
+  });
+
+  it('sends the caller-supplied txn as metadata.txn', async () => {
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
+
+    await pay({ txn: 'txn-from-route' });
+
+    expect(JSON.parse(firstCall()[1].body ?? '').metadata.txn).toBe('txn-from-route');
   });
 
   it('logs nothing on a successful payment', async () => {
@@ -449,7 +455,7 @@ describe('initiatePayment', () => {
     expect(output).not.toContain(MSISDN);
     expect(output).not.toContain(LOCAL_MSISDN);
     expect(output).not.toContain(MERCHANT_CODE);
-    expect(output).not.toContain('txn-fixed');
+    expect(output).not.toContain(TXN);
     expect(output).not.toContain('"amount":"260"');
     expect(output).not.toContain('response-value-1');
     expect(output).not.toContain('response-value-2');

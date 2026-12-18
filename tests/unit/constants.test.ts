@@ -6,6 +6,7 @@ import {
   CURRENCY,
   DEFAULT_FEE_KWACHA,
   MAX_AMOUNT_KWACHA,
+  PAYMENT_PROMPT_DELAY_MS,
   SESSION_TTL_SECONDS,
   TESSAPAY_USSD_PREFIX,
   USSD_CODE,
@@ -27,5 +28,9 @@ describe('app constants', () => {
     expect(DEFAULT_FEE_KWACHA).toBe(10);
     expect(MAX_AMOUNT_KWACHA).toBe(999999);
     expect(SESSION_TTL_SECONDS).toBe(300);
+  });
+
+  it('waits 5s after the USSD response before triggering the payment prompt', () => {
+    expect(PAYMENT_PROMPT_DELAY_MS).toBe(5000);
   });
 });
