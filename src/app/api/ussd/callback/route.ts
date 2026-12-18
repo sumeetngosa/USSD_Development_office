@@ -1,7 +1,12 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { DEFAULT_FEE_KWACHA, MAX_AMOUNT_KWACHA, MAX_MERCHANT_ATTEMPTS } from '@/lib/constants';
+import {
+  DEFAULT_FEE_KWACHA,
+  MAX_AMOUNT_KWACHA,
+  MAX_MERCHANT_ATTEMPTS,
+  PAYMENT_PROMPT_DELAY_MS,
+} from '@/lib/constants';
 import { getAdminClient } from '@/lib/db/client';
 import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
 import { getClientIp, isGatewayIp } from '@/lib/security/gateway-verify';
@@ -12,7 +17,6 @@ import {
   confirmationMenu,
   invalidOptionMenu,
   merchantPrompt,
-  paymentFailedMenu,
   paymentSuccessMenu,
   serviceErrorMenu,
   statusReferencePrompt,
@@ -35,6 +39,7 @@ import {
   saveSession,
 } from '@/lib/ussd/session';
 import { checkPaymentStatus } from '@/lib/ussd/status';
+import { createTxnRef } from '@/lib/ussd/txn-ref';
 import {
   gatewayRequestSchema,
   parseAmount,
@@ -56,8 +61,10 @@ import type { UssdRequest, UssdResponse, UssdSession, UssdStep } from '@/types/u
  */
 
 export const runtime = 'nodejs';
-// §9.12: leave 2s of the gateway's 10s budget as headroom.
-export const maxDuration = 8;
+// §6.6: the HTTP response is sent before the TessaPay call, so the gateway's
+// 10s requirement is met with headroom. The larger budget covers only the
+// post-response task: PAYMENT_PROMPT_DELAY_MS (5s) + the payment's 5s timeout.
+export const maxDuration = 15;
 
 /** §9.6: at most three concurrent sessions per MSISDN. */
 const MAX_ACTIVE_SESSIONS = 3;
@@ -84,6 +91,11 @@ function logFailure(message: string, request: UssdRequest, step: UssdStep | null
   console.error(
     `[ussd/callback] ${message} session_id=${request.session_id} step=${step ?? 'none'} msisdn=${maskMsisdn(request.msisdn)}`,
   );
+}
+
+/** §6.6: delay used only by the post-response payment task. */
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
@@ -454,12 +466,13 @@ async function handleAmount(
 /**
  * §6.4 step 4 / §6.5 / §6.6: confirm, change the amount or cancel.
  *
- * Only `1` initiates the TessaPay payment for the total the subscriber saw:
- * the stored amount is the merchant amount, so the fixed fee is added here.
- * Success stores the reference and ends the session; failure ends it too (the
- * PO chose end-session-on-failure; the subscriber redials, because a repeated
- * `1` would be caught by §9.5 replay detection and never reach TessaPay).
- * Any other input is an invalid choice (§6.8) and re-shows the confirmation.
+ * Only `1` starts the TessaPay payment for the total the subscriber saw: the
+ * stored amount is the merchant amount, so the fixed fee is added here. The
+ * success screen (with the reference) and `continue_session: false` are
+ * returned immediately so the USSD session closes; TessaPay is called from a
+ * post-response task after a short delay, because the MNO rejects the
+ * mobile-money prompt while the session is still open. Any other input is an
+ * invalid choice (§6.8) and re-shows the confirmation.
  */
 async function handleConfirm(
   client: SupabaseClient,
@@ -533,38 +546,64 @@ async function handleConfirm(
 
   // §6.6: `amount` is the merchant amount; the §6.5 screen showed the total,
   // so the fixed fee is part of what is charged.
-  const payment = await initiatePayment({
-    amount: Number(session.amount) + DEFAULT_FEE_KWACHA,
-    phonenumber: session.msisdn,
-    // §6.6: TessaPay needs the merchant code as `metadata.UserId`.
-    merchantCode,
-  });
-
-  if (payment.kind === 'ok') {
-    const response: UssdResponse = {
-      response_string: paymentSuccessMenu(payment.reference),
-      continue_session: false,
-    };
-    return finishRequest(
-      client,
-      request,
-      { ...session, step: 'complete', txn_ref: payment.reference },
-      response,
-      'Payment initiated.',
-    );
-  }
+  const amount = Number(session.amount) + DEFAULT_FEE_KWACHA;
+  // The reference the subscriber sees is also the `metadata.txn` sent to
+  // TessaPay, so a successful prompt can be reconciled with this screen.
+  const txn = createTxnRef();
 
   const response: UssdResponse = {
-    response_string: paymentFailedMenu(),
+    response_string: paymentSuccessMenu(txn),
     continue_session: false,
   };
-  return finishRequest(
+  // Persist the terminal session and its event first: if that fails the route
+  // returns the service-error screen and no payment is ever triggered. The
+  // response is then returned only after `after` is registered, so the task
+  // starts once the gateway has torn the USSD session down.
+  const answered = await finishRequest(
     client,
     request,
-    { ...session, step: 'complete' },
+    { ...session, step: 'complete', txn_ref: txn },
     response,
-    'Payment failed.',
+    'Payment initiated.',
   );
+
+  // §6.6: answer first and end the session. TessaPay pushes the mobile-money
+  // PIN prompt, and the MNO blocks that push while the USSD session is open, so
+  // the payment is scheduled for after this response has torn the session down.
+  after(async () => {
+    try {
+      await wait(PAYMENT_PROMPT_DELAY_MS);
+      const payment = await initiatePayment({
+        amount,
+        phonenumber: session.msisdn,
+        // §6.6: TessaPay needs the merchant code as `metadata.UserId`.
+        merchantCode,
+        txn,
+      });
+
+      if (payment.kind === 'ok') {
+        if (payment.reference !== txn) {
+          // TessaPay's reference is authoritative when it differs from the one
+          // shown; keep it so the status path and support can find the payment.
+          await saveSession(client, {
+            ...session,
+            step: 'complete',
+            txn_ref: payment.reference,
+          });
+        }
+        return;
+      }
+
+      // `initiatePayment` already logged the reason; the subscriber gets no
+      // prompt and redials, which is the existing failure UX.
+      logProcessed('Post-response payment failed.', request, 'complete');
+    } catch {
+      // This task runs outside the request, so it must never throw.
+      logFailure('Post-response payment task failed.', request, 'complete');
+    }
+  });
+
+  return answered;
 }
 
 /**

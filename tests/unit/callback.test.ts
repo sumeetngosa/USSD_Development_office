@@ -32,7 +32,21 @@ vi.mock('@/lib/ussd/payment', () => ({
   initiatePayment: vi.fn(),
 }));
 
+vi.mock('@/lib/ussd/txn-ref', () => ({
+  createTxnRef: vi.fn(() => 'txn-fixed'),
+}));
+
+// Next's `after()` needs a request scope; capture the task instead and run it
+// explicitly in the tests that need to observe the post-response payment.
+vi.mock('next/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('next/server')>();
+  return { ...actual, after: vi.fn() };
+});
+
+import { after } from 'next/server';
+
 import { POST } from '@/app/api/ussd/callback/route';
+import { PAYMENT_PROMPT_DELAY_MS } from '@/lib/constants';
 import { getAdminClient } from '@/lib/db/client';
 import { countFailedMerchantAttempts } from '@/lib/security/rate-limit';
 import {
@@ -42,7 +56,6 @@ import {
   confirmationMenu,
   invalidOptionMenu,
   merchantPrompt,
-  paymentFailedMenu,
   paymentSuccessMenu,
   serviceErrorMenu,
   statusReferencePrompt,
@@ -53,6 +66,7 @@ import {
 } from '@/lib/ussd/menus';
 import { loadActiveMerchant } from '@/lib/ussd/merchants';
 import { initiatePayment } from '@/lib/ussd/payment';
+import { createTxnRef } from '@/lib/ussd/txn-ref';
 import {
   countActiveSessions,
   createSession,
@@ -111,6 +125,35 @@ function expectUssdResponse(body: Record<string, unknown>) {
   expect(typeof body.continue_session).toBe('boolean');
 }
 
+/** An `after()` callback as the route registers it. */
+type CapturedAfterTask = () => unknown | Promise<unknown>;
+
+/** Capture `after()` tasks so a test controls when the payment runs. */
+function captureAfterTasks(): CapturedAfterTask[] {
+  const tasks: CapturedAfterTask[] = [];
+  vi.mocked(after).mockImplementation((task) => {
+    if (typeof task === 'function') {
+      tasks.push(task);
+    }
+  });
+  return tasks;
+}
+
+/** Run a captured task with the 5s prompt delay stubbed by fake timers. */
+async function runAfterTask(
+  task: CapturedAfterTask,
+  advanceMs = PAYMENT_PROMPT_DELAY_MS,
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    const running = Promise.resolve(task());
+    await vi.advanceTimersByTimeAsync(advanceMs);
+    await running;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function sessionWith(overrides: Partial<UssdSession> = {}): UssdSession {
   return { ...baseSession, ...overrides };
 }
@@ -152,6 +195,9 @@ beforeEach(() => {
   vi.mocked(countFailedMerchantAttempts).mockResolvedValue(0);
   vi.mocked(checkPaymentStatus).mockResolvedValue({ kind: 'unavailable' });
   vi.mocked(initiatePayment).mockResolvedValue({ kind: 'ok', reference: 'TP123456' });
+  vi.mocked(createTxnRef).mockReturnValue('txn-fixed');
+  // Every path except the confirm's `1` must not schedule post-response work.
+  vi.mocked(after).mockImplementation(() => {});
 
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -161,6 +207,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.ONTECH_GATEWAY_IPS;
   delete process.env.USSD_ALLOW_UNVERIFIED_GATEWAY;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -888,63 +935,113 @@ describe('confirm step (§6.4, §6.5, §6.6)', () => {
     expect(initiatePayment).not.toHaveBeenCalled();
   });
 
-  it('initiates payment for the total on 1 and ends on success', async () => {
+  it('returns the success screen and ends the session before the payment call', async () => {
     vi.mocked(loadSession).mockResolvedValue(confirmSession);
     vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
-    vi.mocked(initiatePayment).mockResolvedValue({ kind: 'ok', reference: 'TP123456' });
+    const tasks = captureAfterTasks();
 
     const result = await post({ ...validBody, user_input: '1', is_new_request: false });
 
     expect(result.status).toBe(200);
+    // §6.6: the subscriber sees the reference and the session ends immediately,
+    // before TessaPay has been called.
     expect(result.body).toEqual({
-      response_string: paymentSuccessMenu('TP123456'),
+      response_string: paymentSuccessMenu('txn-fixed'),
       continue_session: false,
     });
-    // §6.5/§6.6: the stored amount is the merchant amount, so the fixed fee is
-    // added before the call — the subscriber pays the total the screen showed.
+    expect(initiatePayment).not.toHaveBeenCalled();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(tasks).toHaveLength(1);
+
+    expect(saveSession).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', txn_ref: 'txn-fixed' }),
+    );
+    expect(recordEvent).toHaveBeenCalledTimes(1);
+    expect(recordEvent).toHaveBeenCalledWith(
+      mockClient,
+      expect.objectContaining({ step: 'complete', user_input: '1', continue_session: false }),
+    );
+    expect(checkPaymentStatus).not.toHaveBeenCalled();
+
+    // §6.6: the post-response task waits PAYMENT_PROMPT_DELAY_MS, then calls
+    // TessaPay with the total and the same txn the subscriber saw.
+    const task = tasks[0];
+    expect(task).toBeDefined();
+    vi.useFakeTimers();
+    try {
+      const running = Promise.resolve(task?.());
+      await vi.advanceTimersByTimeAsync(PAYMENT_PROMPT_DELAY_MS - 1);
+      expect(initiatePayment).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await running;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
     expect(initiatePayment).toHaveBeenCalledWith({
       amount: 260,
       phonenumber: MSISDN,
       merchantCode: '4521',
+      txn: 'txn-fixed',
     });
-    expect(saveSession).toHaveBeenCalledWith(
+
+    // Default mock reference differs from the shown txn, so the saved session
+    // is updated to TessaPay's reference.
+    expect(saveSession).toHaveBeenCalledTimes(2);
+    expect(saveSession).toHaveBeenLastCalledWith(
       mockClient,
       expect.objectContaining({ step: 'complete', txn_ref: 'TP123456' }),
     );
-    expect(recordEvent).toHaveBeenCalledTimes(1);
-    expect(recordEvent).toHaveBeenCalledWith(
-      mockClient,
-      expect.objectContaining({ step: 'complete', user_input: '1', continue_session: false }),
-    );
-    expect(checkPaymentStatus).not.toHaveBeenCalled();
   });
 
-  it('ends the session on payment failure so the subscriber redials', async () => {
+  it('keeps the shown txn when TessaPay returns the same reference', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+    vi.mocked(initiatePayment).mockResolvedValue({ kind: 'ok', reference: 'txn-fixed' });
+    const tasks = captureAfterTasks();
+
+    await post({ ...validBody, user_input: '1', is_new_request: false });
+    await runAfterTask(tasks[0] as CapturedAfterTask);
+
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+    // Only the confirm response saved the session; no second write is needed.
+    expect(saveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not throw when the post-response payment fails', async () => {
     vi.mocked(loadSession).mockResolvedValue(confirmSession);
     vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
     vi.mocked(initiatePayment).mockResolvedValue({ kind: 'failed' });
+    const tasks = captureAfterTasks();
+
+    const result = await post({ ...validBody, user_input: '1', is_new_request: false });
+    // The screen is the same success screen; the subscriber simply gets no
+    // prompt and redials, which is the existing failure UX.
+    expect(result.body).toEqual({
+      response_string: paymentSuccessMenu('txn-fixed'),
+      continue_session: false,
+    });
+
+    await expect(runAfterTask(tasks[0] as CapturedAfterTask)).resolves.toBeUndefined();
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+    expect(saveSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not schedule the payment when the terminal save fails', async () => {
+    vi.mocked(loadSession).mockResolvedValue(confirmSession);
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+    vi.mocked(saveSession).mockRejectedValueOnce(new Error('db down'));
 
     const result = await post({ ...validBody, user_input: '1', is_new_request: false });
 
+    // The route answers with the service error and never starts a payment the
+    // subscriber was not shown a success screen for.
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({
-      response_string: paymentFailedMenu(),
-      continue_session: false,
-    });
-    expect(initiatePayment).toHaveBeenCalledWith({
-      amount: 260,
-      phonenumber: MSISDN,
-      merchantCode: '4521',
-    });
-    const saved = vi.mocked(saveSession).mock.calls[0]?.[1] as UssdSession;
-    expect(saved).toMatchObject({ step: 'complete' });
-    expect(saved.txn_ref).toBeUndefined();
-    expect(recordEvent).toHaveBeenCalledTimes(1);
-    expect(recordEvent).toHaveBeenCalledWith(
-      mockClient,
-      expect.objectContaining({ step: 'complete', user_input: '1', continue_session: false }),
-    );
-    expect(checkPaymentStatus).not.toHaveBeenCalled();
+    expect(result.body).toEqual({ response_string: serviceErrorMenu(), continue_session: true });
+    expect(after).not.toHaveBeenCalled();
+    expect(initiatePayment).not.toHaveBeenCalled();
   });
 
   it.each(['5', '*'])(
