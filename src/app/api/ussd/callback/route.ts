@@ -101,8 +101,8 @@ interface StartedSession {
  * Creates (or, on a new dial, re-creates) the session from the dial. A valid
  * direct dial lands on the §6.5 confirmation with the merchant stored; an
  * over-cap amount keeps the merchant and parks the session on the Phase 3
- * amount step; malformed dials and unknown/inactive merchants get the
- * invalid-option welcome.
+ * amount step; a malformed dial gets the plain welcome (it is an opening dial);
+ * an unknown/inactive merchant keeps the invalid-option welcome.
  *
  * `saveWelcomeSession` preserves the Phase 1 difference between a fresh
  * session (created, then saved) and a reset one (createSession already wrote
@@ -149,13 +149,16 @@ async function startFromDial(
       return { session, response, step: 'amount' };
     }
 
+    // §6.4: this is the opening dial of a fresh or reset session, so an
+    // unrecognised dial gets the plain welcome screen — not the §6.8
+    // invalid-option notice. Any other prefix is treated as a menu dial.
     const created = await createSession(client, {
       session_id: request.session_id,
       msisdn: request.msisdn,
       entry_path: deriveEntryPath(request.user_input),
     });
     const response: UssdResponse = {
-      response_string: invalidOptionMenu(welcomeMenu()),
+      response_string: welcomeMenu(),
       continue_session: true,
     };
     const session = saveWelcomeSession ? await saveSession(client, created) : created;
