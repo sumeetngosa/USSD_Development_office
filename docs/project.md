@@ -24,9 +24,9 @@ The complete subscriber journey from dial to payment confirmation:
 8. **Subscriber sees menu**, enters selection (1, 2, 0, or data)
 9. **Gateway POSTs** again with same `session_id`, new `user_input`, `is_new_request: false`
 10. **Repeat steps 5–9** until `continue_session: false`
-11. **On confirm (1)**: App calls TessaPay payment API (`POST https://api.tessapay.com/payussd`)
-12. **App returns** final confirmation with payment reference
-13. **Subscriber closes** USSD prompt, waits for mobile money prompt on phone
+11. **On confirm (1)**: App generates the reference and returns the final screen with `continue_session: false` — the USSD session ends here; TessaPay is not called yet
+12. **After the response** (`PAYMENT_PROMPT_DELAY_MS`, 5s): App calls TessaPay (`POST https://api.tessapay.com/payussd`), which pushes the mobile-money PIN prompt; the closed session lets the MNO deliver it
+13. **Subscriber closes** the USSD prompt and approves the mobile-money prompt on the phone
 
 **Two entry paths converge at confirmation:**
 - **Direct dial**: `*388*149*4521*250#` → jumps straight to confirmation (Step 4 in Example 1)
@@ -122,10 +122,11 @@ The complete subscriber journey from dial to payment confirmation:
 | Aspect | Detail |
 |--------|--------|
 | **API Call** | `POST https://api.tessapay.com/payussd` |
-| **Payload** | `{ amount, phonenumber, currency: "ZMW", metadata: { AppId: "USSD_API", txn: "<unique>" } }` |
-| **Response** | Extract `Ref` (e.g., `TP123456`) from TessaPay response |
-| **Error handling** | Show "Payment failed. Try again." and end the session (`continue_session: false`); the subscriber redials. No in-session retry, because a repeated `1` is caught by the §9.5 replay rule |
-| **Done when** | Confirm → calls API → shows reference → `continue_session: false` |
+| **Payload** | `{ phoneNumber: "0XXXXXXXXX", amount: "<total as string>", currency: "ZMW", metadata: { txn: "<unique>", UserId: "<merchant code>" } }` — phone in local `0XXXXXXXXX` form (from the subscriber's `260XXXXXXXXX`); amount is the merchant amount plus the fixed fee, serialised as a string; `UserId` is the merchant code the subscriber entered |
+| **Prompt delivery** | End the USSD session first: return the final screen with `continue_session: false`, then call TessaPay from a post-response task after `PAYMENT_PROMPT_DELAY_MS` (5s). The MNO rejects the mobile-money PIN prompt while the subscriber's USSD session is still open |
+| **Response** | The subscriber-facing reference is the `metadata.txn` generated at confirm and shown on the final screen. After the post-response call, reconcile the stored `txn_ref` from `transaction_id`, then `payment.transid`, then `payment.payment_id`; `success: false` is a declined payment |
+| **Error handling** | The route answers before TessaPay, so the subscriber always sees the success screen with the reference. If the TessaPay call then fails, no prompt arrives, the subscriber redials, and the sanitized reason is logged. No in-session retry, because a repeated `1` is caught by the §9.5 replay rule |
+| **Done when** | Confirm → final screen with reference and `continue_session: false` → post-response call with the contract above → the PIN prompt appears on the phone after the USSD session closes |
 
 ### 6.7 Check Payment Status (Menu Option 2)
 | Aspect | Detail |
@@ -225,7 +226,7 @@ CREATE TABLE ussd_events (
 | 9.9 | Merchant enumeration | **Rate-limit** merchant code attempts: max 5 failed tries per session |
 | 9.10 | Log PII | **Mask** `msisdn` in logs (show last 4 only: `26097****567`); never log full phone in plain text |
 | 9.11 | HTTPS enforcement | **Require** HTTPS on callback URL; gateway must use TLS 1.2+ |
-| 9.12 | Timeout protection | **Set** Vercel function timeout to 8s (leaves 2s buffer for gateway); return graceful error if processing exceeds |
+| 9.12 | Timeout protection | **Answer the gateway first.** Send the HTTP response within 8s and set `maxDuration: 15` only to cover the post-response payment task (5s prompt delay + 5s payment timeout); the confirm path returns `continue_session: false` before any TessaPay call, so background work never delays the gateway response. Return a graceful error if work before the response exceeds the budget |
 
 ---
 
