@@ -122,10 +122,10 @@ The complete subscriber journey from dial to payment confirmation:
 | Aspect | Detail |
 |--------|--------|
 | **API Call** | `POST https://api.tessapay.com/payussd` |
-| **Payload** | `{ amount, phonenumber, currency: "ZMW", metadata: { AppId: "USSD_API", txn: "<unique>" } }` |
-| **Response** | Extract `Ref` (e.g., `TP123456`) from TessaPay response |
+| **Payload** | `{ phoneNumber: "0XXXXXXXXX", amount: "<total as string>", currency: "ZMW", metadata: { txn: "<unique>", UserId: "<merchant code>" } }` — phone in local `0XXXXXXXXX` form (from the subscriber's `260XXXXXXXXX`); amount is the merchant amount plus the fixed fee, serialised as a string; `UserId` is the merchant code the subscriber entered |
+| **Response** | Use the first non-empty string from `transaction_id`, then `payment.transid`, then `payment.payment_id` as the displayed reference; `success: false` is a declined payment |
 | **Error handling** | Show "Payment failed. Try again." and end the session (`continue_session: false`); the subscriber redials. No in-session retry, because a repeated `1` is caught by the §9.5 replay rule |
-| **Done when** | Confirm → calls API → shows reference → `continue_session: false` |
+| **Done when** | Confirm → calls API with the contract above → success screen shows the TessaPay transaction id → `continue_session: false` |
 
 ### 6.7 Check Payment Status (Menu Option 2)
 | Aspect | Detail |
