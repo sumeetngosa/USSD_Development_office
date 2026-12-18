@@ -436,13 +436,11 @@ describe('direct dial (§6.3, §6.5)', () => {
     );
   });
 
-  it('treats the previous 113*149 first dial as a plain welcome, never a direct dial', async () => {
-    const result = await post({ ...validBody, user_input: '113*149', is_new_request: true });
+  it('accepts one optional leading * and keeps a bare dial on the menu entry path', async () => {
+    const result = await post({ ...validBody, user_input: '*388*149', is_new_request: true });
 
     expect(result.status).toBe(200);
     expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
-    expect(result.body.response_string).not.toContain('Invalid option');
-    expect(loadActiveMerchant).not.toHaveBeenCalled();
     expect(createSession).toHaveBeenCalledWith(mockClient, {
       session_id: 'session-1',
       msisdn: MSISDN,
@@ -450,18 +448,59 @@ describe('direct dial (§6.3, §6.5)', () => {
     });
   });
 
-  it('rejects a 113*149 direct dial without starting a payment', async () => {
+  it('accepts a leading-star direct dial through to confirmation', async () => {
+    vi.mocked(loadActiveMerchant).mockResolvedValue({ id: '4521', name: 'ABC Wholesale' });
+
     const result = await post({
       ...validBody,
-      user_input: '113*149*4521*250',
+      user_input: '*388*149*4521*250',
       is_new_request: true,
     });
 
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
-    expect(loadActiveMerchant).not.toHaveBeenCalled();
-    expect(initiatePayment).not.toHaveBeenCalled();
+    expect(result.body).toEqual({
+      response_string: confirmationMenu({
+        merchantName: 'ABC Wholesale',
+        merchantCode: '4521',
+        amount: 250,
+      }),
+      continue_session: true,
+    });
+    expect(createSession).toHaveBeenCalledWith(mockClient, {
+      session_id: 'session-1',
+      msisdn: MSISDN,
+      entry_path: 'direct',
+    });
   });
+
+  it.each(['113*149', '*113*149'])(
+    'treats the previous 113*149 first dial (%s) as a plain welcome, never a direct dial',
+    async (userInput) => {
+      const result = await post({ ...validBody, user_input: userInput, is_new_request: true });
+
+      expect(result.status).toBe(200);
+      expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
+      expect(result.body.response_string).not.toContain('Invalid option');
+      expect(loadActiveMerchant).not.toHaveBeenCalled();
+      expect(createSession).toHaveBeenCalledWith(mockClient, {
+        session_id: 'session-1',
+        msisdn: MSISDN,
+        entry_path: 'menu',
+      });
+    },
+  );
+
+  it.each(['113*149*4521*250', '*113*149*4521*250'])(
+    'rejects a 113*149 direct dial (%s) without starting a payment',
+    async (userInput) => {
+      const result = await post({ ...validBody, user_input: userInput, is_new_request: true });
+
+      expect(result.status).toBe(200);
+      expect(result.body).toEqual({ response_string: welcomeMenu(), continue_session: true });
+      expect(loadActiveMerchant).not.toHaveBeenCalled();
+      expect(initiatePayment).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('replays (§9.5)', () => {

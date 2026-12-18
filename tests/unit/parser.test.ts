@@ -25,6 +25,32 @@ describe('parseDirectDial', () => {
     expect(parseDirectDial('388*149#')).toEqual({ kind: 'menu' });
   });
 
+  it.each(['*388*149', '*388*149#'])(
+    'accepts one optional leading * on the menu dial (%s)',
+    (dial) => {
+      expect(parseDirectDial(dial)).toEqual({ kind: 'menu' });
+    },
+  );
+
+  it.each(['*388*149*4521*250', '*388*149*4521*250#'])(
+    'accepts one optional leading * on a direct dial (%s)',
+    (dial) => {
+      expect(parseDirectDial(dial)).toEqual({
+        kind: 'direct',
+        merchantCode: '4521',
+        amount: '250',
+      });
+    },
+  );
+
+  it('only strips one leading *', () => {
+    expect(parseDirectDial('**388*149')).toEqual({ kind: 'invalid', reason: 'malformed' });
+  });
+
+  it('rejects a leading-star dial with a different prefix', () => {
+    expect(parseDirectDial('*388*150')).toEqual({ kind: 'invalid', reason: 'malformed' });
+  });
+
   it('rejects a dial with a different prefix', () => {
     expect(parseDirectDial('114*149*4521*250')).toEqual({ kind: 'invalid', reason: 'malformed' });
   });

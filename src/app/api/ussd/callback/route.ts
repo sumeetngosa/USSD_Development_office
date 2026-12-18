@@ -22,7 +22,7 @@ import {
   welcomeMenu,
 } from '@/lib/ussd/menus';
 import { loadActiveMerchant } from '@/lib/ussd/merchants';
-import { parseDirectDial } from '@/lib/ussd/parser';
+import { normaliseDial, parseDirectDial } from '@/lib/ussd/parser';
 import { initiatePayment } from '@/lib/ussd/payment';
 import {
   countActiveSessions,
@@ -86,9 +86,13 @@ function logFailure(message: string, request: UssdRequest, step: UssdStep | null
   );
 }
 
-/** §6.3: a dial with more than two `*` segments is a direct-dial request. */
+/**
+ * §6.3: a dial with more than two `*` segments is a direct-dial request.
+ * Normalise the optional leading `*` first, so `*388*149` counts as the bare
+ * menu dial rather than a two-segment direct dial.
+ */
 function deriveEntryPath(userInput: string): UssdSession['entry_path'] {
-  return userInput.split('*').length > 2 ? 'direct' : 'menu';
+  return normaliseDial(userInput).split('*').length > 2 ? 'direct' : 'menu';
 }
 
 interface StartedSession {
