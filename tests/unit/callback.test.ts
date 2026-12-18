@@ -905,6 +905,7 @@ describe('confirm step (§6.4, §6.5, §6.6)', () => {
     expect(initiatePayment).toHaveBeenCalledWith({
       amount: 260,
       phonenumber: MSISDN,
+      merchantCode: '4521',
     });
     expect(saveSession).toHaveBeenCalledWith(
       mockClient,
@@ -930,7 +931,11 @@ describe('confirm step (§6.4, §6.5, §6.6)', () => {
       response_string: paymentFailedMenu(),
       continue_session: false,
     });
-    expect(initiatePayment).toHaveBeenCalledWith({ amount: 260, phonenumber: MSISDN });
+    expect(initiatePayment).toHaveBeenCalledWith({
+      amount: 260,
+      phonenumber: MSISDN,
+      merchantCode: '4521',
+    });
     const saved = vi.mocked(saveSession).mock.calls[0]?.[1] as UssdSession;
     expect(saved).toMatchObject({ step: 'complete' });
     expect(saved.txn_ref).toBeUndefined();

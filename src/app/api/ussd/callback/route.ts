@@ -536,6 +536,8 @@ async function handleConfirm(
   const payment = await initiatePayment({
     amount: Number(session.amount) + DEFAULT_FEE_KWACHA,
     phonenumber: session.msisdn,
+    // §6.6: TessaPay needs the merchant code as `metadata.UserId`.
+    merchantCode,
   });
 
   if (payment.kind === 'ok') {

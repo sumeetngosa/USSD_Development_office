@@ -2,14 +2,16 @@ import 'server-only';
 
 import { CURRENCY } from '@/lib/constants';
 import { createTxnRef } from '@/lib/ussd/txn-ref';
+import { toLocalMsisdn } from '@/lib/utils/phone';
 
 /**
  * §6.6 payment initiation.
  *
  * The caller passes the total the subscriber pays in whole kwacha (merchant
  * amount + `DEFAULT_FEE_KWACHA`). Every failure mode — missing configuration,
- * network error, the 5s timeout, a non-2xx response or a response without a
- * `Ref` — becomes `{ kind: 'failed' }`; this module never throws.
+ * network error, the 5s timeout, a non-2xx response, a declined payment or a
+ * response without a reference — becomes `{ kind: 'failed' }`; this module
+ * never throws.
  *
  * §9.4: the API key, the Authorization header, the payload, the phonenumber
  * and response body values are never logged. Failures emit one sanitized
@@ -22,6 +24,8 @@ export type PaymentResult = { kind: 'ok'; reference: string } | { kind: 'failed'
 export interface PaymentInput {
   amount: number;
   phonenumber: string;
+  /** The merchant code the subscriber entered; sent as TessaPay `metadata.UserId`. */
+  merchantCode: string;
 }
 
 type PaymentFailureReason =
@@ -30,22 +34,22 @@ type PaymentFailureReason =
   | 'invalid_response'
   | 'unreadable_body'
   | 'timeout'
-  | 'network';
+  | 'network'
+  | 'declined';
 
 type ConfigState = 'present' | 'missing_url' | 'missing_key' | 'missing_both';
 
 const PAYMENT_PATH = '/payussd';
 // §9.12: the callback function has 8s; leave room for the rest of the request.
 const PAYMENT_TIMEOUT_MS = 5000;
-const APP_ID = 'USSD_API';
 
 interface PaymentPayload {
-  amount: number;
-  phonenumber: string;
+  phoneNumber: string;
+  amount: string;
   currency: string;
   metadata: {
-    AppId: string;
     txn: string;
+    UserId: string;
   };
 }
 
@@ -64,14 +68,38 @@ function paymentUrl(baseUrl: string): string {
   return trimmed.endsWith(PAYMENT_PATH) ? trimmed : `${trimmed}${PAYMENT_PATH}`;
 }
 
-/** §6.6: `Ref` (e.g. `TP123456`) is the only field this client needs. */
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+/**
+ * §6.6: the working response has no `Ref`. Take the first non-empty string
+ * from `transaction_id`, then `payment.transid`, then `payment.payment_id`.
+ */
 function extractReference(body: unknown): string | null {
   if (typeof body !== 'object' || body === null) {
     return null;
   }
 
-  const reference = (body as { Ref?: unknown }).Ref;
-  return typeof reference === 'string' && reference.trim() !== '' ? reference.trim() : null;
+  const direct = asNonEmptyString((body as { transaction_id?: unknown }).transaction_id);
+  if (direct !== null) {
+    return direct;
+  }
+
+  const payment = (body as { payment?: unknown }).payment;
+  if (typeof payment !== 'object' || payment === null) {
+    return null;
+  }
+
+  return (
+    asNonEmptyString((payment as { transid?: unknown }).transid) ??
+    asNonEmptyString((payment as { payment_id?: unknown }).payment_id)
+  );
+}
+
+/** §6.6: `success === false` is TessaPay declining the payment. */
+function isDeclined(body: unknown): boolean {
+  return typeof body === 'object' && body !== null && (body as { success?: unknown }).success === false;
 }
 
 /** Report which credential is absent — never the value. */
@@ -134,12 +162,12 @@ export async function initiatePayment(input: PaymentInput): Promise<PaymentResul
   }
 
   const payload: PaymentPayload = {
-    amount: input.amount,
-    phonenumber: input.phonenumber,
+    phoneNumber: toLocalMsisdn(input.phonenumber),
+    amount: String(input.amount),
     currency: CURRENCY,
     metadata: {
-      AppId: APP_ID,
       txn: createTxnRef(),
+      UserId: input.merchantCode,
     },
   };
 
@@ -164,6 +192,11 @@ export async function initiatePayment(input: PaymentInput): Promise<PaymentResul
       body = await response.json();
     } catch (bodyError) {
       logFailure(isTimeoutError(bodyError) ? 'timeout' : 'unreadable_body', config);
+      return { kind: 'failed' };
+    }
+
+    if (isDeclined(body)) {
+      logFailure('declined', config);
       return { kind: 'failed' };
     }
 

@@ -15,6 +15,20 @@ import { createTxnRef } from '@/lib/ussd/txn-ref';
 const API_URL = 'https://api.tessapay.com';
 const API_KEY = 'test-secret-key';
 const MSISDN = '260971234567';
+const LOCAL_MSISDN = '0971234567';
+const MERCHANT_CODE = '4521';
+
+/** The working response shape the PO supplied (redacted example). */
+const SUCCESS_BODY = {
+  payment: {
+    payment_id: 'TXN123',
+    provider: 'USSDPAY',
+    status: 'CREATED',
+    transid: 'TXN123',
+  },
+  success: true,
+  transaction_id: 'TXN123',
+};
 
 interface FetchInit {
   method?: string;
@@ -29,6 +43,15 @@ function responseWith(body: unknown, options: { ok?: boolean; status?: number } 
     status: options.status ?? 200,
     json: async () => body,
   } as unknown as Response;
+}
+
+function pay(overrides: Partial<{ amount: number; phonenumber: string; merchantCode: string }> = {}) {
+  return initiatePayment({
+    amount: 260,
+    phonenumber: MSISDN,
+    merchantCode: MERCHANT_CODE,
+    ...overrides,
+  });
 }
 
 const originalUrl = process.env.TESSAPAY_API_URL;
@@ -71,12 +94,12 @@ function firstCall(): [string, FetchInit] {
 }
 
 describe('initiatePayment', () => {
-  it('posts the exact §6.6 payload and returns the TessaPay reference', async () => {
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+  it('posts the exact TessaPay contract shape and returns transaction_id', async () => {
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
-    const result = await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    const result = await pay();
 
-    expect(result).toEqual({ kind: 'ok', reference: 'TP123456' });
+    expect(result).toEqual({ kind: 'ok', reference: 'TXN123' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(createTxnRef).toHaveBeenCalledTimes(1);
 
@@ -88,27 +111,43 @@ describe('initiatePayment', () => {
       Authorization: `Bearer ${API_KEY}`,
     });
 
+    // Pins the exact wire format: local phone, string amount, txn + UserId.
+    expect(init.body).toBe(
+      '{"phoneNumber":"0971234567","amount":"260","currency":"ZMW","metadata":{"txn":"txn-fixed","UserId":"4521"}}',
+    );
     expect(JSON.parse(init.body ?? '')).toEqual({
-      amount: 260,
-      phonenumber: MSISDN,
+      phoneNumber: LOCAL_MSISDN,
+      amount: '260',
       currency: 'ZMW',
-      metadata: { AppId: 'USSD_API', txn: 'txn-fixed' },
+      metadata: { txn: 'txn-fixed', UserId: MERCHANT_CODE },
     });
+    // The old contract fields must not survive.
+    expect(JSON.parse(init.body ?? '')).not.toHaveProperty('phonenumber');
+    expect(JSON.parse(init.body ?? '')).not.toHaveProperty('amount', 260);
+    expect(JSON.parse(init.body ?? '').metadata).not.toHaveProperty('AppId');
+  });
+
+  it('sends the merchant code as metadata.UserId', async () => {
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
+
+    await pay({ merchantCode: '9999' });
+
+    expect(JSON.parse(firstCall()[1].body ?? '').metadata.UserId).toBe('9999');
   });
 
   it('logs nothing on a successful payment', async () => {
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it('sends the request with a 5s abort timeout', async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     expect(timeoutSpy).toHaveBeenCalledWith(5000);
     expect(firstCall()[1].signal).toBeInstanceOf(AbortSignal);
@@ -116,31 +155,31 @@ describe('initiatePayment', () => {
 
   it('normalises trailing slashes on the base URL', async () => {
     process.env.TESSAPAY_API_URL = `${API_URL}///`;
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     expect(firstCall()[0]).toBe(`${API_URL}/payussd`);
   });
 
   it('does not double the path when the env already holds the full endpoint', async () => {
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
     process.env.TESSAPAY_API_URL = `${API_URL}/payussd`;
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
     expect(fetchMock.mock.calls[0]?.[0]).toBe(`${API_URL}/payussd`);
 
     process.env.TESSAPAY_API_URL = `${API_URL}/payussd/`;
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
     expect(fetchMock.mock.calls[1]?.[0]).toBe(`${API_URL}/payussd`);
   });
 
   it('trims whitespace around env values before use', async () => {
     process.env.TESSAPAY_API_URL = `  ${API_URL}  `;
     process.env.TESSAPAY_API_KEY = `  ${API_KEY}  `;
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
 
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     const [url, init] = firstCall();
     expect(url).toBe(`${API_URL}/payussd`);
@@ -148,12 +187,66 @@ describe('initiatePayment', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  describe('reference extraction', () => {
+    it('prefers transaction_id', async () => {
+      fetchMock.mockResolvedValue(
+        responseWith({
+          payment: { transid: 'FROM-TRANSID', payment_id: 'FROM-PAYMENT-ID' },
+          success: true,
+          transaction_id: 'TXN123',
+        }),
+      );
+
+      await expect(pay()).resolves.toEqual({ kind: 'ok', reference: 'TXN123' });
+    });
+
+    it('falls back to payment.transid when transaction_id is absent', async () => {
+      fetchMock.mockResolvedValue(
+        responseWith({ payment: { transid: 'TXN456', payment_id: 'FROM-PAYMENT-ID' }, success: true }),
+      );
+
+      await expect(pay()).resolves.toEqual({ kind: 'ok', reference: 'TXN456' });
+    });
+
+    it('falls back to payment.payment_id when the earlier fields are absent', async () => {
+      fetchMock.mockResolvedValue(
+        responseWith({ payment: { payment_id: 'PAY789' }, success: true }),
+      );
+
+      await expect(pay()).resolves.toEqual({ kind: 'ok', reference: 'PAY789' });
+    });
+
+    it('ignores blank and non-string reference fields', async () => {
+      fetchMock.mockResolvedValue(
+        responseWith({
+          payment: { payment_id: '   ', transid: 42 },
+          success: true,
+          transaction_id: '  ',
+        }),
+      );
+
+      await expect(pay()).resolves.toEqual({ kind: 'failed' });
+      expect(warnLines()).toEqual([
+        '[ussd/payment] Payment failed reason=invalid_response keys=payment,success,transaction_id config=present',
+      ]);
+    });
+  });
+
+  it('logs reason=declined when success is false', async () => {
+    fetchMock.mockResolvedValue(
+      responseWith({ payment: { status: 'FAILED' }, success: false, transaction_id: 'TXN123' }),
+    );
+
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
+    expect(warnLines()).toEqual([
+      '[ussd/payment] Payment failed reason=declined config=present',
+    ]);
+  });
+
   it('logs reason=missing_config config=missing_url and fails without a request', async () => {
     delete process.env.TESSAPAY_API_URL;
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=missing_config config=missing_url',
@@ -163,9 +256,7 @@ describe('initiatePayment', () => {
   it('logs reason=missing_config config=missing_key and fails without a request', async () => {
     delete process.env.TESSAPAY_API_KEY;
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=missing_config config=missing_key',
@@ -176,9 +267,7 @@ describe('initiatePayment', () => {
     delete process.env.TESSAPAY_API_URL;
     delete process.env.TESSAPAY_API_KEY;
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=missing_config config=missing_both',
@@ -189,9 +278,7 @@ describe('initiatePayment', () => {
     process.env.TESSAPAY_API_URL = '   ';
     process.env.TESSAPAY_API_KEY = '   ';
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=missing_config config=missing_both',
@@ -199,47 +286,43 @@ describe('initiatePayment', () => {
   });
 
   it('logs reason=http_error with the status for a non-2xx response', async () => {
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }, { ok: false, status: 500 }));
+    fetchMock.mockResolvedValue(responseWith({ message: 'bad request' }, { ok: false, status: 500 }));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=http_error status=500 config=present',
     ]);
   });
 
-  it('logs the status for a 401 without exposing the key', async () => {
-    fetchMock.mockResolvedValue(responseWith({ error: 'unauthorized' }, { ok: false, status: 401 }));
+  it('logs the status for a 400 without exposing the key or payload', async () => {
+    fetchMock.mockResolvedValue(
+      responseWith({ error: 'invalid phoneNumber' }, { ok: false, status: 400 }),
+    );
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
-      '[ussd/payment] Payment failed reason=http_error status=401 config=present',
+      '[ussd/payment] Payment failed reason=http_error status=400 config=present',
     ]);
   });
 
-  it('logs reason=invalid_response with sorted keys only when the response has no Ref', async () => {
+  it('logs reason=invalid_response with sorted keys only when no reference is found', async () => {
     fetchMock.mockResolvedValue(responseWith({ status: 'success', message: 'pending' }));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=invalid_response keys=message,status config=present',
     ]);
   });
 
   it('does not log response values for invalid_response', async () => {
-    fetchMock.mockResolvedValue(responseWith({ Ref: 42, secret: 'do-not-log' }));
+    fetchMock.mockResolvedValue(
+      responseWith({ transaction_id: 42, secret: 'do-not-log', success: true }),
+    );
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     const [line] = warnLines();
     expect(line).toBe(
-      '[ussd/payment] Payment failed reason=invalid_response keys=Ref,secret config=present',
+      '[ussd/payment] Payment failed reason=invalid_response keys=secret,success,transaction_id config=present',
     );
     expect(line).not.toContain('do-not-log');
   });
@@ -247,28 +330,18 @@ describe('initiatePayment', () => {
   it('logs reason=invalid_response keys=none for an empty object', async () => {
     fetchMock.mockResolvedValue(responseWith({}));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=invalid_response keys=none config=present',
     ]);
   });
 
-  it.each([
-    ['a whitespace-only Ref', { Ref: '   ' }],
-    ['a non-string Ref', { Ref: 42 }],
-    ['a non-object body', 'TP123456'],
-  ])('logs reason=invalid_response for %s', async (_label, body) => {
-    fetchMock.mockResolvedValue(responseWith(body));
+  it('logs reason=invalid_response keys=none for a non-object body', async () => {
+    fetchMock.mockResolvedValue(responseWith('TXN123'));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
-      `[ussd/payment] Payment failed reason=invalid_response keys=${
-        typeof body === 'object' && body !== null ? 'Ref' : 'none'
-      } config=present`,
+      '[ussd/payment] Payment failed reason=invalid_response keys=none config=present',
     ]);
   });
 
@@ -281,9 +354,7 @@ describe('initiatePayment', () => {
       },
     } as unknown as Response);
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual([
       '[ussd/payment] Payment failed reason=unreadable_body config=present',
     ]);
@@ -292,29 +363,21 @@ describe('initiatePayment', () => {
   it('logs reason=network for a network error without throwing', async () => {
     fetchMock.mockRejectedValue(new TypeError('network down'));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual(['[ussd/payment] Payment failed reason=network config=present']);
   });
 
   it('logs reason=timeout for a TimeoutError without throwing', async () => {
-    const timeoutError = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
-    fetchMock.mockRejectedValue(timeoutError);
+    fetchMock.mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual(['[ussd/payment] Payment failed reason=timeout config=present']);
   });
 
   it('logs reason=timeout for an AbortError without throwing', async () => {
-    const abortError = Object.assign(new Error('aborted'), { name: 'AbortError' });
-    fetchMock.mockRejectedValue(abortError);
+    fetchMock.mockRejectedValue(Object.assign(new Error('aborted'), { name: 'AbortError' }));
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual(['[ussd/payment] Payment failed reason=timeout config=present']);
   });
 
@@ -327,9 +390,7 @@ describe('initiatePayment', () => {
       },
     } as unknown as Response);
 
-    await expect(initiatePayment({ amount: 260, phonenumber: MSISDN })).resolves.toEqual({
-      kind: 'failed',
-    });
+    await expect(pay()).resolves.toEqual({ kind: 'failed' });
     expect(warnLines()).toEqual(['[ussd/payment] Payment failed reason=timeout config=present']);
   });
 
@@ -341,15 +402,23 @@ describe('initiatePayment', () => {
       });
     }
 
-    // Exercise the success path and every failure path that can reach a log.
-    fetchMock.mockResolvedValue(responseWith({ Ref: 'TP123456' }));
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    // Success path and every failure path that can reach a log, including the
+    // new declined path.
+    fetchMock.mockResolvedValue(responseWith(SUCCESS_BODY));
+    await pay();
 
-    fetchMock.mockResolvedValue(responseWith({ message: 'declined' }, { ok: false, status: 500 }));
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    fetchMock.mockResolvedValue(
+      responseWith({ message: 'response-value-1' }, { ok: false, status: 500 }),
+    );
+    await pay();
 
-    fetchMock.mockResolvedValue(responseWith({ status: 'pending' }));
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    fetchMock.mockResolvedValue(
+      responseWith({ status: 'response-value-2', success: false }),
+    );
+    await pay();
+
+    fetchMock.mockResolvedValue(responseWith({ status: 'response-value-3' }));
+    await pay();
 
     fetchMock.mockResolvedValue({
       ok: true,
@@ -358,27 +427,32 @@ describe('initiatePayment', () => {
         throw new Error('invalid json');
       },
     } as unknown as Response);
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     fetchMock.mockRejectedValue(new TypeError('network down'));
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     fetchMock.mockRejectedValue(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     delete process.env.TESSAPAY_API_URL;
     delete process.env.TESSAPAY_API_KEY;
-    await initiatePayment({ amount: 260, phonenumber: MSISDN });
+    await pay();
 
     expect(logged.length).toBeGreaterThan(0);
-    const output = logged.map((value) => (typeof value === 'string' ? value : JSON.stringify(value))).join('\n');
+    const output = logged
+      .map((value) => (typeof value === 'string' ? value : JSON.stringify(value)))
+      .join('\n');
 
     expect(output).not.toContain(API_KEY);
     expect(output).not.toContain(`Bearer ${API_KEY}`);
     expect(output).not.toContain(MSISDN);
+    expect(output).not.toContain(LOCAL_MSISDN);
+    expect(output).not.toContain(MERCHANT_CODE);
     expect(output).not.toContain('txn-fixed');
-    expect(output).not.toContain('"amount":260');
-    expect(output).not.toContain('declined');
-    expect(output).not.toContain('pending');
+    expect(output).not.toContain('"amount":"260"');
+    expect(output).not.toContain('response-value-1');
+    expect(output).not.toContain('response-value-2');
+    expect(output).not.toContain('response-value-3');
   });
 });

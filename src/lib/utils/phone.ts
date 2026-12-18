@@ -5,8 +5,36 @@
  * subscriber uses `maskMsisdn` so the middle of the number stays hidden.
  */
 
+import { COUNTRY_CODE } from '@/lib/constants';
+
 const VISIBLE_PREFIX = 5;
 const VISIBLE_SUFFIX = 3;
+
+// A Zambian local mobile number: leading 0 plus 9 subscriber digits.
+const LOCAL_PATTERN = /^0\d{9}$/;
+const COUNTRY_PATTERN = new RegExp(`^${COUNTRY_CODE}\\d{9}$`);
+
+/**
+ * §6.6: TessaPay `/payussd` wants the local `0XXXXXXXXX` form, while the
+ * gateway and our sessions store `260XXXXXXXXX`.
+ *
+ * `260971234567` → `0971234567`. A value already in local form passes through,
+ * and anything else is returned unchanged so TessaPay rejects it rather than
+ * this helper guessing at a number.
+ */
+export function toLocalMsisdn(msisdn: string): string {
+  const value = msisdn.trim();
+
+  if (LOCAL_PATTERN.test(value)) {
+    return value;
+  }
+
+  if (COUNTRY_PATTERN.test(value)) {
+    return `0${value.slice(COUNTRY_CODE.length)}`;
+  }
+
+  return value;
+}
 
 /**
  * Mask a Zambian MSISDN for logs.
