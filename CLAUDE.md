@@ -104,7 +104,7 @@ npm run build
 7. **Rate-limit merchant attempts** — Max 5 failed merchant code entries per session.
 8. **Limit sessions per MSISDN** — Max 3 concurrent sessions per phone number.
 9. **Enforce HTTPS** — Callback URL must be HTTPS; gateway config verified in Phase 5.
-10. **Function timeout ≤ 8s** — Vercel function config `maxDuration: 8` leaves 2s buffer for gateway 10s limit.
+10. **Answer the gateway first** — The HTTP response must go out within the gateway's 10s limit. The confirm path ends the USSD session and returns before calling TessaPay; `maxDuration: 15` covers only the post-response task (5s prompt delay + 5s payment timeout), never the gateway response.
 11. **Secrets in env only** — `TESSAPAY_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `ONTECH_GATEWAY_IPS` never in code.
 12. **Detect replays** — Track `session_id` + hash(`user_input`) in `ussd_events`; reject duplicates.
 
