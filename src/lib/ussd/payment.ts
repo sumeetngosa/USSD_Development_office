@@ -11,8 +11,10 @@ import { createTxnRef } from '@/lib/ussd/txn-ref';
  * network error, the 5s timeout, a non-2xx response or a response without a
  * `Ref` — becomes `{ kind: 'failed' }`; this module never throws.
  *
- * §9.4: the API key, the payload, the phonenumber and the response body are
- * never logged.
+ * §9.4: the API key, the Authorization header, the payload, the phonenumber
+ * and response body values are never logged. Failures emit one sanitized
+ * `[ussd/payment] Payment failed ...` line so Vercel logs can tell the failure
+ * modes apart without exposing secrets or PII.
  */
 
 export type PaymentResult = { kind: 'ok'; reference: string } | { kind: 'failed' };
@@ -21,6 +23,16 @@ export interface PaymentInput {
   amount: number;
   phonenumber: string;
 }
+
+type PaymentFailureReason =
+  | 'missing_config'
+  | 'http_error'
+  | 'invalid_response'
+  | 'unreadable_body'
+  | 'timeout'
+  | 'network';
+
+type ConfigState = 'present' | 'missing_url' | 'missing_key' | 'missing_both';
 
 const PAYMENT_PATH = '/payussd';
 // §9.12: the callback function has 8s; leave room for the rest of the request.
@@ -35,6 +47,11 @@ interface PaymentPayload {
     AppId: string;
     txn: string;
   };
+}
+
+interface FailureDetails {
+  status?: number;
+  keys?: string;
 }
 
 /**
@@ -57,12 +74,62 @@ function extractReference(body: unknown): string | null {
   return typeof reference === 'string' && reference.trim() !== '' ? reference.trim() : null;
 }
 
+/** Report which credential is absent — never the value. */
+function configState(hasUrl: boolean, hasKey: boolean): ConfigState {
+  if (hasUrl && hasKey) {
+    return 'present';
+  }
+  if (!hasUrl && !hasKey) {
+    return 'missing_both';
+  }
+  return hasUrl ? 'missing_key' : 'missing_url';
+}
+
+/** `AbortSignal.timeout` throws a `TimeoutError`; some runtimes throw `AbortError`. */
+function isTimeoutError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const name = (error as { name?: unknown }).name;
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+/**
+ * Emit exactly one sanitized failure line. The line carries the reason, the
+ * HTTP status for `http_error`, the sorted top-level response keys for
+ * `invalid_response`, and which credential is absent. It never carries a
+ * value from the key, payload, phonenumber or response body.
+ */
+function logFailure(reason: PaymentFailureReason, config: ConfigState, details: FailureDetails = {}): void {
+  const fields = [`[ussd/payment] Payment failed reason=${reason}`];
+  if (details.status !== undefined) {
+    fields.push(`status=${details.status}`);
+  }
+  if (details.keys !== undefined) {
+    fields.push(`keys=${details.keys}`);
+  }
+  fields.push(`config=${config}`);
+  console.warn(fields.join(' '));
+}
+
+/** Sorted top-level keys only — never their values. */
+function topLevelKeys(body: unknown): string {
+  if (typeof body !== 'object' || body === null) {
+    return 'none';
+  }
+  const keys = Object.keys(body).sort();
+  return keys.length === 0 ? 'none' : keys.join(',');
+}
+
 export async function initiatePayment(input: PaymentInput): Promise<PaymentResult> {
-  const baseUrl = process.env.TESSAPAY_API_URL;
-  const apiKey = process.env.TESSAPAY_API_KEY;
+  // Trim before use: copy/pasted Vercel values often carry whitespace.
+  const baseUrl = process.env.TESSAPAY_API_URL?.trim();
+  const apiKey = process.env.TESSAPAY_API_KEY?.trim();
+  const config = configState(Boolean(baseUrl), Boolean(apiKey));
 
   // Fail closed before touching the network; never log which value is missing.
   if (!baseUrl || !apiKey) {
+    logFailure('missing_config', config);
     return { kind: 'failed' };
   }
 
@@ -88,13 +155,29 @@ export async function initiatePayment(input: PaymentInput): Promise<PaymentResul
     });
 
     if (!response.ok) {
+      logFailure('http_error', config, { status: response.status });
       return { kind: 'failed' };
     }
 
-    const reference = extractReference(await response.json());
-    return reference === null ? { kind: 'failed' } : { kind: 'ok', reference };
-  } catch {
-    // Network errors, the timeout and an unreadable body are payment failures.
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch (bodyError) {
+      logFailure(isTimeoutError(bodyError) ? 'timeout' : 'unreadable_body', config);
+      return { kind: 'failed' };
+    }
+
+    const reference = extractReference(body);
+    if (reference === null) {
+      logFailure('invalid_response', config, { keys: topLevelKeys(body) });
+      return { kind: 'failed' };
+    }
+
+    return { kind: 'ok', reference };
+  } catch (error) {
+    // §9.12: distinguish the timeout from a network error rather than
+    // classifying every throw as network.
+    logFailure(isTimeoutError(error) ? 'timeout' : 'network', config);
     return { kind: 'failed' };
   }
 }
